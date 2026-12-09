@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -28,6 +29,151 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 public class AgentRuntimeTest {
+
+    @Test
+    public void malformedControlArgumentsStopBeforeDependentWrites() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        List<String> executed = new ArrayList<>();
+        ToolRuntime tools = tools(List.of("control", "write"), Set.of("control"),
+                (name, arguments, cancellation) -> {
+                    executed.add(name);
+                    return CompletableFuture.completedFuture(ToolExecutionResult.success(new JsonObject()));
+                });
+        AgentModel model = (modelRequest, cancellation) -> requests.getAndIncrement() == 0
+                ? CompletableFuture.completedFuture(AgentMessage.Assistant.tools(List.of(
+                        new ToolCall("question", "control", "[]"),
+                        new ToolCall("dependent-write", "write", "{}"))))
+                : CompletableFuture.completedFuture(AgentMessage.Assistant.text("Unexpected continuation"));
+        try (AgentRuntime runtime = runtime(model, tools, 4, Duration.ofSeconds(2))) {
+            AgentResult result = runtime.run(request("Clarify before writing")).get(2, TimeUnit.SECONDS);
+            assertEquals(AgentResult.Status.FAILED, result.status());
+            assertEquals(1, requests.get());
+            assertTrue(executed.isEmpty());
+            AgentMessage.Tool invalid = (AgentMessage.Tool) result.transcript().get(2);
+            assertEquals("MALFORMED_ARGUMENTS", invalid.result().code());
+            AgentMessage.Tool deferred = (AgentMessage.Tool) result.transcript().get(3);
+            assertEquals("TOOL_NOT_EXECUTED", deferred.result().code());
+        }
+    }
+
+    @Test
+    public void controlExecutionExceptionStopsBeforeDependentWrites() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        List<String> executed = new ArrayList<>();
+        ToolRuntime tools = tools(List.of("control", "write"), Set.of("control"),
+                (name, arguments, cancellation) -> {
+                    executed.add(name);
+                    throw new IllegalStateException("Control delivery failed");
+                });
+        AgentModel model = (modelRequest, cancellation) -> requests.getAndIncrement() == 0
+                ? CompletableFuture.completedFuture(AgentMessage.Assistant.tools(List.of(
+                        new ToolCall("question", "control", "{}"),
+                        new ToolCall("dependent-write", "write", "{}"))))
+                : CompletableFuture.completedFuture(AgentMessage.Assistant.text("Unexpected continuation"));
+        try (AgentRuntime runtime = runtime(model, tools, 4, Duration.ofSeconds(2))) {
+            AgentResult result = runtime.run(request("Deliver architect question")).get(2, TimeUnit.SECONDS);
+            assertEquals(AgentResult.Status.FAILED, result.status());
+            assertEquals(1, requests.get());
+            assertEquals(List.of("control"), executed);
+            AgentMessage.Tool failed = (AgentMessage.Tool) result.transcript().get(2);
+            assertEquals("TOOL_EXECUTION_FAILED", failed.result().code());
+        }
+    }
+
+    @Test
+    public void deniedControlApprovalStopsBeforeDependentWrites() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        List<String> executed = new ArrayList<>();
+        ToolRuntime tools = tools(List.of("control", "write"), Set.of("control"),
+                (name, arguments, cancellation) -> {
+                    executed.add(name);
+                    return CompletableFuture.completedFuture(ToolExecutionResult.success(new JsonObject()));
+                });
+        AgentModel model = (modelRequest, cancellation) -> requests.getAndIncrement() == 0
+                ? CompletableFuture.completedFuture(AgentMessage.Assistant.tools(List.of(
+                        new ToolCall("question", "control", "{}"),
+                        new ToolCall("dependent-write", "write", "{}"))))
+                : CompletableFuture.completedFuture(AgentMessage.Assistant.text("Unexpected continuation"));
+        ToolApprover denied = (call, definition, cancellation) ->
+                CompletableFuture.completedFuture(ToolApprover.Decision.deny("Control policy denied"));
+        try (AgentRuntime runtime = new AgentRuntime(model, tools,
+                new AgentRunConfig(4, Duration.ofSeconds(2)), AgentEventListener.NOOP, denied)) {
+            AgentResult result = runtime.run(request("Ask architect")).get(2, TimeUnit.SECONDS);
+            assertEquals(AgentResult.Status.FAILED, result.status());
+            assertEquals(1, requests.get());
+            assertTrue(executed.isEmpty());
+            AgentMessage.Tool refused = (AgentMessage.Tool) result.transcript().get(2);
+            assertEquals("CONFIRMATION_DENIED", refused.result().code());
+        }
+    }
+
+    @Test
+    public void controlToolEndsTheTurnBeforeFollowingToolsAndAnotherModelRequest() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        List<String> executed = new ArrayList<>();
+        ToolRuntime tools = tools(List.of("control", "write"), (name, arguments, cancellation) -> {
+            executed.add(name);
+            return CompletableFuture.completedFuture(new ToolExecutionResult(
+                    false, "RETURN_CONTROL", "Architect clarification required", new JsonObject()));
+        });
+        AgentModel model = (modelRequest, cancellation) -> requests.getAndIncrement() == 0
+                ? CompletableFuture.completedFuture(AgentMessage.Assistant.tools(List.of(
+                        new ToolCall("question", "control", "{}"),
+                        new ToolCall("dependent-write", "write", "{}"))))
+                : CompletableFuture.completedFuture(AgentMessage.Assistant.text("Unexpected model continuation"));
+        try (AgentRuntime runtime = runtime(model, tools, 4, Duration.ofSeconds(2))) {
+            AgentResult result = runtime.run(request("Ask before dependent changes")).get(2, TimeUnit.SECONDS);
+            assertEquals(Optional.of("Architect clarification required"), result.text());
+            assertEquals(AgentResult.Status.COMPLETED, result.status());
+            assertEquals(1, requests.get());
+            assertEquals(List.of("control"), executed);
+            assertEquals(4, result.transcript().size());
+            AgentMessage.Tool deferred = (AgentMessage.Tool) result.transcript().get(3);
+            assertEquals("dependent-write", deferred.callId());
+            assertEquals("TOOL_NOT_EXECUTED", deferred.result().code());
+        }
+    }
+
+    @Test
+    public void failedControlToolAlsoStopsTheBatchAndFailsTheTurn() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        List<String> executed = new ArrayList<>();
+        ToolRuntime tools = tools(List.of("control", "write"), (name, arguments, cancellation) -> {
+            executed.add(name);
+            return CompletableFuture.completedFuture(new ToolExecutionResult(
+                    true, "RETURN_CONTROL", "Invalid worker question", new JsonObject()));
+        });
+        AgentModel model = (modelRequest, cancellation) -> requests.getAndIncrement() == 0
+                ? CompletableFuture.completedFuture(AgentMessage.Assistant.tools(List.of(
+                        new ToolCall("question", "control", "{}"),
+                        new ToolCall("dependent-write", "write", "{}"))))
+                : CompletableFuture.completedFuture(AgentMessage.Assistant.text("Unexpected model continuation"));
+        try (AgentRuntime runtime = runtime(model, tools, 4, Duration.ofSeconds(2))) {
+            AgentResult result = runtime.run(request("Invalid control request")).get(2, TimeUnit.SECONDS);
+            assertEquals(AgentResult.Status.FAILED, result.status());
+            assertEquals("TOOL_EXECUTION", result.error().orElseThrow().code().name());
+            assertEquals(1, requests.get());
+            assertEquals(List.of("control"), executed);
+        }
+    }
+
+    @Test
+    public void controlMarkerInsideOrdinaryResultDataDoesNotEndTheTurn() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        JsonObject data = new JsonObject();
+        data.addProperty("code", "RETURN_CONTROL");
+        ToolRuntime tools = tools(List.of("read"), (name, arguments, cancellation) ->
+                CompletableFuture.completedFuture(ToolExecutionResult.success(data)));
+        AgentModel model = (modelRequest, cancellation) -> requests.getAndIncrement() == 0
+                ? CompletableFuture.completedFuture(AgentMessage.Assistant.tools(List.of(
+                        new ToolCall("read-source", "read", "{}"))))
+                : CompletableFuture.completedFuture(AgentMessage.Assistant.text("Ordinary data processed"));
+        try (AgentRuntime runtime = runtime(model, tools, 3, Duration.ofSeconds(2))) {
+            AgentResult result = runtime.run(request("Read ordinary data")).get(2, TimeUnit.SECONDS);
+            assertEquals(Optional.of("Ordinary data processed"), result.text());
+            assertEquals(2, requests.get());
+        }
+    }
 
     @Test
     public void completesOrdinaryTextResponse() throws Exception {
@@ -427,8 +573,12 @@ public class AgentRuntimeTest {
     }
 
     private static ToolRuntime tools(List<String> names, ToolExecutor executor) {
+        return tools(names, Set.of(), executor);
+    }
+
+    private static ToolRuntime tools(List<String> names, Set<String> controlTools, ToolExecutor executor) {
         List<ToolDefinition> definitions = names.stream()
-                .map(name -> new ToolDefinition(name, "test", schema())) //$NON-NLS-1$
+                .map(name -> new ToolDefinition(name, "test", schema(), Optional.empty(), controlTools.contains(name))) //$NON-NLS-1$
                 .toList();
         return new ToolRuntime() {
             @Override public List<ToolDefinition> tools() { return definitions; }

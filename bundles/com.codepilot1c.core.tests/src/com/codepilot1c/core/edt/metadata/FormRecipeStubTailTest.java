@@ -57,7 +57,7 @@ public class FormRecipeStubTailTest {
         }
 
         EdtMetadataService.class.getDeclaredMethod(
-                "applyFormModelOperations", Form.class, List.class, List.class); //$NON-NLS-1$
+                "applyFormModelOperations", Form.class, List.class, List.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class); //$NON-NLS-1$
     }
 
     @Test
@@ -71,9 +71,9 @@ public class FormRecipeStubTailTest {
         List<Object> pendingStubs = new ArrayList<>();
 
         Method method = EdtMetadataService.class.getDeclaredMethod(
-                "applyFormModelOperations", Form.class, List.class, List.class); //$NON-NLS-1$
+                "applyFormModelOperations", Form.class, List.class, List.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class); //$NON-NLS-1$
         method.setAccessible(true);
-        method.invoke(service, form, List.of(operation), pendingStubs);
+        method.invoke(service, form, List.of(operation), pendingStubs, null);
 
         assertEquals(1, pendingStubs.size());
         Method handlerName = pendingStubs.get(0).getClass().getDeclaredMethod("handlerName"); //$NON-NLS-1$
@@ -97,9 +97,9 @@ public class FormRecipeStubTailTest {
         List<Object> pendingStubs = new ArrayList<>();
 
         Method method = EdtMetadataService.class.getDeclaredMethod(
-                "applyFormModelOperations", Form.class, List.class, List.class); //$NON-NLS-1$
+                "applyFormModelOperations", Form.class, List.class, List.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class); //$NON-NLS-1$
         method.setAccessible(true);
-        method.invoke(service, form, List.of(first, upsert), pendingStubs);
+        method.invoke(service, form, List.of(first, upsert), pendingStubs, null);
 
         assertEquals(2, pendingStubs.size());
         Method createdHandlerSlot = pendingStubs.get(1).getClass().getDeclaredMethod("createdHandlerSlot"); //$NON-NLS-1$
@@ -131,8 +131,9 @@ public class FormRecipeStubTailTest {
 
         assertTrue("recipe must verify export before writing stubs", verify >= 0 && write > verify); //$NON-NLS-1$
         assertTrue("recipe must write stubs before refresh", refresh > write); //$NON-NLS-1$
-        assertTrue(method.contains(
-                "applyFormModelOperations(formModel, request.layoutOperations(), pendingStubs)")); //$NON-NLS-1$
+        String call = method.replaceAll("\\s+", "");
+        assertTrue("layout operations must receive the pending stubs from this transaction", call.contains(
+                "applyFormModelOperations(formModel,request.layoutOperations(),pendingStubs,txConfiguration,")); //$NON-NLS-1$
         assertTrue(method.contains("catch (MetadataOperationException e)")); //$NON-NLS-1$
         assertTrue(method.contains("formRecipePartialFailure(")); //$NON-NLS-1$
         assertFalse(method.contains("pendingStubs.size() - 1")); //$NON-NLS-1$

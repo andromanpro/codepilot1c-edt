@@ -10,7 +10,10 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +46,7 @@ import com.codepilot1c.core.tools.ToolExecutionService;
 import com.codepilot1c.core.tools.ToolParameters;
 import com.codepilot1c.core.tools.ToolRegistry;
 import com.codepilot1c.core.tools.ToolResult;
+import com.codepilot1c.core.tools.file.WriteTool;
 import com.codepilot1c.core.tools.meta.ToolDescriptorRegistry;
 import com.codepilot1c.core.tools.surface.ToolSurfaceAugmentor;
 import com.codepilot1c.core.ui.ChatToolGate;
@@ -92,7 +96,7 @@ public class GsdFeatureDisablementIntegrationTest {
         assertFalse(chat.visibleToolDefinitions(registry).stream()
                 .anyMatch(tool -> tool.getName().startsWith("gsd_"))); //$NON-NLS-1$
 
-        McpMessage listed = router().route(request("tools/list", Map.of()), //$NON-NLS-1$
+        McpMessage listed = router().route(request("tools/list", Map.of("profile", "legacy")), //$NON-NLS-1$
                 new McpHostSession("gsd-disabled-list")); //$NON-NLS-1$
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> tools = (List<Map<String, Object>>) //$NON-NLS-1$
@@ -138,9 +142,106 @@ public class GsdFeatureDisablementIntegrationTest {
         assertEquals(0, probe.executions.get());
     }
 
+    @Test
+    public void actualWindowsNativeDispatchAllowsEveryOverloadAndOrdinaryRead() {
+        enableOnActualWindows();
+        CountingGsdTool probe = new CountingGsdTool();
+        registry.registerDynamicTool(probe);
+        ToolCall call = new ToolCall("windows-gsd", PROBE, "{}");
+        ToolExecutionContext context = new ToolExecutionContext("explore", AgentCapability.READ_ONLY, 0);
+
+        assertTrue(registry.execute(call).join().isSuccess());
+        assertTrue(registry.execute(call, Map.of(), null, null, context).join().isSuccess());
+        assertTrue(registry.getExecutionService().executeIfCurrent(
+                call, Map.of(), null, null, context, registry.resolveTool(PROBE)).orElseThrow().join().isSuccess());
+        assertEquals(3, probe.executions.get());
+
+        ToolResult ordinary = registry.execute(new ToolCall("ordinary", "read_file", "{}"),
+                Map.of(), null, null, context).join();
+        assertTrue(ordinary.getErrorMessage(), ordinary.isSuccess());
+    }
+
+    @Test
+    public void actualWindowsCapturedShipAndDirectWriteStillRejectNonReleasePaths() throws IOException {
+        enableOnActualWindows();
+        Path project = Files.createTempDirectory("gsd-windows-ship-");
+        try {
+            WriteTool write = new WriteTool();
+            registry.register(write);
+            ToolExecutionContext context = new ToolExecutionContext(
+                    "gsd-ship", AgentCapability.MUTATING, 0, project.toString(), "ship-session");
+            Map<String, Object> arguments = Map.of(
+                    "path", "src/Module.bsl", "content", "release", "overwrite", true);
+            ToolCall call = new ToolCall("windows-ship", "write_file", "{}");
+
+            ToolResult routed = registry.execute(call, arguments, null, null, context).join();
+            ToolResult direct = write.execute(arguments, context).join();
+            assertFalse(routed.isSuccess());
+            assertFalse(direct.isSuccess());
+            assertTrue(routed.getErrorMessage().contains("release-artifact"));
+            assertTrue(direct.getErrorMessage().contains("release-artifact"));
+            try (var files = Files.list(project)) {
+                assertEquals(0L, files.count());
+            }
+            assertFalse(Files.exists(project.resolve(".codepilot1c")));
+        } finally {
+            Files.delete(project);
+        }
+    }
+
+    @Test
+    public void actualWindowsReadOnlyStoreLeavesAFreshProjectUnchanged() throws IOException {
+        enableOnActualWindows();
+        Path project = Files.createTempDirectory("gsd-windows-store-");
+        try {
+            assertNotNull(new GsdStateStore(project).loadReadOnly());
+            assertFalse(Files.exists(project.resolve(".codepilot1c")));
+            try (var files = Files.list(project)) {
+                assertEquals(0L, files.count());
+            }
+        } finally {
+            Files.delete(project);
+        }
+    }
+
+    private static void enableOnActualWindows() {
+        String actualOs = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        org.junit.Assume.assumeTrue("This regression uses the actual Windows provider",
+                actualOs.startsWith("windows"));
+        System.setProperty(GsdFeatureGate.JVM_PROPERTY, "true");
+    }
+
     private static void assertGsdDisabled(ToolResult result) {
         assertFalse(result.isSuccess());
         assertEquals("gsd_disabled", result.getStructuredString("error_code")); //$NON-NLS-1$ //$NON-NLS-2$
+    }
+
+    @Test
+    public void compactDiscoveryAndCallsCannotReachDisabledGsd() {
+        CountingGsdTool probe = new CountingGsdTool();
+        registry.registerDynamicTool(probe);
+        McpHostRequestRouter router = router();
+        McpHostSession session = new McpHostSession("gsd-disabled-compact");
+
+        McpMessage operations = router.route(request("tools/call", Map.of(
+                "name", "edt.help", "arguments", Map.of("args", Map.of(
+                        "action", "operations", "filter", "gsd_")))), session);
+        JsonObject catalog = new Gson().toJsonTree(operations.getResult()).getAsJsonObject();
+        assertFalse(catalog.get("isError").getAsBoolean());
+        JsonObject data = com.google.gson.JsonParser.parseString(catalog.getAsJsonArray("content")
+                .get(0).getAsJsonObject().get("text").getAsString()).getAsJsonObject();
+        assertEquals(0, data.get("total").getAsInt());
+
+        for (Map<String, Object> parameters : List.of(
+                Map.<String, Object>of("name", "edt.help", "arguments", Map.of("args", Map.of(
+                        "action", "contract", "op", PROBE))),
+                Map.<String, Object>of("name", "edt.edit", "arguments", Map.of("op", PROBE)),
+                Map.<String, Object>of("name", PROBE, "arguments", Map.of()))) {
+            JsonObject result = new Gson().toJsonTree(router.route(
+                    request("tools/call", parameters), session).getResult()).getAsJsonObject();
+            assertTrue(result.toString(), result.get("isError").getAsBoolean());
+        }
+        assertEquals(0, probe.executions.get());
     }
 
     @Test

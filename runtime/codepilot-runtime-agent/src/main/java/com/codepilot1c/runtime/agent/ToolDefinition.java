@@ -10,16 +10,26 @@ import java.util.Optional;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
-/** Provider-neutral tool metadata with an object-shaped JSON input schema. */
+/**
+ * Provider-neutral tool metadata with an object-shaped JSON input schema.
+ * The host sets returnsControl for control tools whose invocation must end the
+ * attempt even when arguments, approval, or execution fail. Model arguments and
+ * ordinary tool-result data cannot set this policy.
+ */
 public record ToolDefinition(String name, String description, JsonObject inputSchema,
-        Optional<ToolAnnotations> annotations) {
+        Optional<ToolAnnotations> annotations, boolean returnsControl) {
     public ToolDefinition(String name, String description, JsonObject inputSchema) {
-        this(name, description, inputSchema, Optional.empty());
+        this(name, description, inputSchema, Optional.empty(), false);
     }
 
     public ToolDefinition(String name, String description, JsonObject inputSchema,
             ToolAnnotations annotations) {
-        this(name, description, inputSchema, Optional.ofNullable(annotations));
+        this(name, description, inputSchema, Optional.ofNullable(annotations), false);
+    }
+
+    public ToolDefinition(String name, String description, JsonObject inputSchema,
+            Optional<ToolAnnotations> annotations) {
+        this(name, description, inputSchema, annotations, false);
     }
 
     public ToolDefinition {

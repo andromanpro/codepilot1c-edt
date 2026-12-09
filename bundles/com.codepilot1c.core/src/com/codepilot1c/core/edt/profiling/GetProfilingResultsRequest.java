@@ -9,15 +9,21 @@ package com.codepilot1c.core.edt.profiling;
 
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Request to read accumulated EDT profiling results.
  */
-public record GetProfilingResultsRequest(String moduleFilter, int minFrequency, int maxLinesPerModule) {
+public record GetProfilingResultsRequest(String moduleFilter, int minFrequency, int maxLinesPerModule,
+        UUID resultId, String projectName, String baseIdentitySha256) {
 
     private static final int DEFAULT_MIN_FREQUENCY = 1;
     private static final int DEFAULT_MAX_LINES_PER_MODULE = 200;
     private static final int HARD_MAX_LINES_PER_MODULE = 1000;
+
+    public GetProfilingResultsRequest(String moduleFilter, int minFrequency, int maxLinesPerModule) {
+        this(moduleFilter, minFrequency, maxLinesPerModule, null, null, null);
+    }
 
     public static GetProfilingResultsRequest fromParameters(Map<String, Object> parameters) {
         String moduleFilter = optionalString(parameters, "moduleFilter", "module_filter"); //$NON-NLS-1$ //$NON-NLS-2$
@@ -25,7 +31,36 @@ public record GetProfilingResultsRequest(String moduleFilter, int minFrequency, 
                 "minFrequency", "min_frequency"); //$NON-NLS-1$ //$NON-NLS-2$
         int maxLinesPerModule = boundedInt(parameters, DEFAULT_MAX_LINES_PER_MODULE, 1,
                 HARD_MAX_LINES_PER_MODULE, "maxLinesPerModule", "max_lines_per_module"); //$NON-NLS-1$ //$NON-NLS-2$
-        return new GetProfilingResultsRequest(moduleFilter, minFrequency, maxLinesPerModule);
+        String resultId = exactFilter(parameters, "resultId");
+        String project = exactFilter(parameters, "projectName");
+        String baseHash = exactFilter(parameters, "baseIdentitySha256");
+        if (resultId != null && !resultId.matches("(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")) {
+            throw invalidFilter("resultId", "a UUID");
+        }
+        if (baseHash != null && !baseHash.matches("[a-fA-F0-9]{64}")) {
+            throw invalidFilter("baseIdentitySha256", "a SHA-256 fingerprint");
+        }
+        return new GetProfilingResultsRequest(moduleFilter, minFrequency, maxLinesPerModule,
+                resultId == null ? null : UUID.fromString(resultId), project,
+                baseHash == null ? null : baseHash.toLowerCase(Locale.ROOT));
+    }
+
+    boolean scoped() {
+        return resultId != null || projectName != null || baseIdentitySha256 != null;
+    }
+
+    private static String exactFilter(Map<String, Object> parameters, String key) {
+        if (parameters == null || !parameters.containsKey(key)) {
+            return null;
+        }
+        if (!(parameters.get(key) instanceof String text) || text.isBlank()) {
+            throw invalidFilter(key, "non-empty text");
+        }
+        return text.strip();
+    }
+
+    private static ProfilingException invalidFilter(String key, String expected) {
+        return new ProfilingException("INVALID_PROFILING_FILTER", key + " must be " + expected, true);
     }
 
     boolean matchesModule(String moduleName) {

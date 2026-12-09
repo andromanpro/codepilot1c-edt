@@ -71,6 +71,7 @@ final class WorkspaceCopyTransformSupport {
                 || lower.endsWith(".form") //$NON-NLS-1$
                 || lower.endsWith(".form.xml") //$NON-NLS-1$
                 || lower.endsWith(".mxl") //$NON-NLS-1$
+                || lower.endsWith(".mxlx") //$NON-NLS-1$
                 || lower.endsWith(".dcs") //$NON-NLS-1$
                 || lower.endsWith("/main@datacompositionschema.xml") //$NON-NLS-1$
                 || lower.endsWith("/maindatacompositionschema.xml") //$NON-NLS-1$
@@ -273,11 +274,11 @@ final class WorkspaceCopyTransformSupport {
         if (lfIndex > 0 && content.charAt(lfIndex - 1) == '\r') {
             return "\r\n"; //$NON-NLS-1$
         }
-        if (content.indexOf('\r') >= 0) {
-            return "\r"; //$NON-NLS-1$
-        }
         if (lfIndex >= 0) {
             return "\n"; //$NON-NLS-1$
+        }
+        if (content.indexOf('\r') >= 0) {
+            return "\r"; //$NON-NLS-1$
         }
         return System.lineSeparator();
     }

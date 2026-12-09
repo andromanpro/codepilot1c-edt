@@ -31,9 +31,10 @@ public class McpHostServerInstanceDiscoveryTest {
             McpHostConfig config = McpHostConfig.defaults();
             config.setEnabled(true);
             config.setHttpEnabled(true);
-            config.setBindAddress("0.0.0.0"); //$NON-NLS-1$
+            config.setBindAddress("127.0.0.1"); //$NON-NLS-1$
             config.setPort(0);
             config.setAuthMode(McpHostConfig.AuthMode.NONE);
+            config.setLlmEnabled(false);
             server = new McpHostServer(config);
             server.start();
 
@@ -43,7 +44,7 @@ public class McpHostServerInstanceDiscoveryTest {
             assertTrue(json.contains("\"owner\":\"cli\"")); //$NON-NLS-1$
             assertTrue(json.contains("\"baseUrl\":\"http://127.0.0.1:")); //$NON-NLS-1$
             assertFalse(json.contains("\"port\":0")); //$NON-NLS-1$
-            assertTrue(json.contains("\"llmBrokerVersion\":1")); //$NON-NLS-1$
+            assertFalse(json.contains("\"llmBrokerVersion\"")); //$NON-NLS-1$
             assertFalse(json.contains("\"capabilities\"")); //$NON-NLS-1$
 
             server.stop();

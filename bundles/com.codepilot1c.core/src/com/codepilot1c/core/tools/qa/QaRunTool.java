@@ -242,6 +242,7 @@ public class QaRunTool extends AbstractTool {
                 }
 
                 EdtRuntimeService runtimeService = null;
+                com._1c.g5.v8.dt.platform.services.model.InfobaseReference edtBase = null;
                 String edtInfobaseConnection = null;
                 EdtRuntimeService.AccessSettings accessSettings = null;
                 EdtLaunchConfigurationService.LaunchConfigurationSettings launchConfig = null;
@@ -252,11 +253,11 @@ public class QaRunTool extends AbstractTool {
                     runtimeService = new EdtRuntimeService();
                     if (useEdtRuntime) {
                         try {
-                            var infobase = runtimeService.resolveDefaultInfobase(projectName);
-                            if (infobase != null && infobase.getConnectionString() != null) {
-                                edtInfobaseConnection = infobase.getConnectionString().asConnectionString();
+                            edtBase = runtimeService.resolveDefaultInfobase(projectName);
+                            if (edtBase != null && edtBase.getConnectionString() != null) {
+                                edtInfobaseConnection = edtBase.getConnectionString().asConnectionString();
                             }
-                            accessSettings = runtimeService.resolveAccessSettings(infobase);
+                            accessSettings = runtimeService.resolveAccessSettings(edtBase);
                         } catch (Exception e) {
                             LOG.warn("[%s] Failed to resolve EDT infobase connection: %s", opId, e.getMessage()); //$NON-NLS-1$
                         }
@@ -476,7 +477,12 @@ public class QaRunTool extends AbstractTool {
 
                 int timeout = extractTimeout(parameters, config);
                 long start = System.currentTimeMillis();
-                ProcessResult processResult = runProcess(processBuilder, logFile, timeout, workspaceRoot);
+                ProcessResult processResult;
+                try (var baseLease = useEdtRuntime
+                        ? com.codepilot1c.core.edt.infobase.InfobaseWorkflow.useInfobase(projectName, edtBase)
+                        : null) {
+                    processResult = runProcess(processBuilder, logFile, timeout, workspaceRoot);
+                }
                 long durationMs = System.currentTimeMillis() - start;
 
                 QaJUnitReport report = null;

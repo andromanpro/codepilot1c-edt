@@ -26,6 +26,7 @@ import com.codepilot1c.ui.views.BrowserChatPanel.ToolCallStatus;
 public class BrowserChatPanelToolCallTest {
 
     private static final long WAIT_TIMEOUT_MS = 10_000L;
+    private static final String DIAGRAM = "flowchart LR\n A[Начало] --> B[Конец]"; //$NON-NLS-1$
 
     private Display display;
     private Shell shell;
@@ -104,10 +105,11 @@ public class BrowserChatPanelToolCallTest {
         ));
         panel.showTypingIndicator(true, "Ожидание ответа модели..."); //$NON-NLS-1$
 
-        waitUntil(() -> booleanValue("return document.getElementById('typing-indicator').parentElement.id === 'messages';"), //$NON-NLS-1$
-                "typing indicator must be part of the scrollable message flow"); //$NON-NLS-1$
-        assertTrue(booleanValue("return document.querySelector('.tool-call').compareDocumentPosition(" //$NON-NLS-1$
-                + "document.getElementById('typing-indicator')) & Node.DOCUMENT_POSITION_FOLLOWING;")); //$NON-NLS-1$
+        waitUntil(() -> booleanValue("var card = document.querySelector('.tool-call');" //$NON-NLS-1$
+                + "var indicator = document.getElementById('typing-indicator');" //$NON-NLS-1$
+                + "return !!card && !!indicator && indicator.parentElement.id === 'messages'" //$NON-NLS-1$
+                + " && (card.compareDocumentPosition(indicator) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;"), //$NON-NLS-1$
+                "typing indicator must follow the tool call in the scrollable message flow"); //$NON-NLS-1$
     }
 
     @Test
@@ -120,8 +122,8 @@ public class BrowserChatPanelToolCallTest {
                 "messages were not rendered"); //$NON-NLS-1$
         assertTrue(booleanValue(
                 "var msgs = document.querySelectorAll('#messages .message');" //$NON-NLS-1$
-              + "return msgs[msgs.length - 1].compareDocumentPosition(document.getElementById('typing-indicator')) " //$NON-NLS-1$
-              + "& Node.DOCUMENT_POSITION_FOLLOWING;")); //$NON-NLS-1$
+              + "return (msgs[msgs.length - 1].compareDocumentPosition(document.getElementById('typing-indicator')) " //$NON-NLS-1$
+              + "& Node.DOCUMENT_POSITION_FOLLOWING) !== 0;")); //$NON-NLS-1$
     }
 
     @Test
@@ -157,6 +159,58 @@ public class BrowserChatPanelToolCallTest {
                 + "var text = document.querySelector('.message.assistant .message-text');" //$NON-NLS-1$
                 + "return !!(tool && text && (tool.compareDocumentPosition(text) " //$NON-NLS-1$
                 + "& Node.DOCUMENT_POSITION_FOLLOWING));")); //$NON-NLS-1$
+    }
+
+    @Test
+    public void completedMermaidRendersDuringStreamingAndAfterReload() {
+        String partial = "```mermaid\n" + DIAGRAM; //$NON-NLS-1$
+        panel.addMessage("AI", partial, true); //$NON-NLS-1$
+        waitUntil(() -> DIAGRAM.equals(string("return document.querySelector('pre code')?.textContent;")), //$NON-NLS-1$
+                "the open Mermaid fence was not shown as code"); //$NON-NLS-1$
+        assertEquals(0, number("return document.querySelectorAll('[data-mermaid], .mermaid-renderer').length;")); //$NON-NLS-1$
+
+        panel.updateLastMessage(partial + "\n```"); //$NON-NLS-1$
+        waitUntil(this::isDiagramVisible, "the completed Mermaid fence did not render"); //$NON-NLS-1$
+        assertEquals(DIAGRAM, string("return document.querySelector('details code').textContent;")); //$NON-NLS-1$
+        assertEquals(DIAGRAM, string("let text; const copy = source => text = source;" //$NON-NLS-1$
+                + "window.copyToClipboard = copy; if (window.copyToClipboard !== copy) return null;" //$NON-NLS-1$
+                + "document.querySelector('.copy-btn').click(); return text;")); //$NON-NLS-1$
+
+        assertTrue(booleanValue("window.mermaidTestBeforeReload = true; return true;")); //$NON-NLS-1$
+        panel.renderAllMessages();
+        waitUntil(() -> booleanValue("return !window.mermaidTestBeforeReload;") && isDiagramVisible(), //$NON-NLS-1$
+                "the diagram was not restored with the transcript"); //$NON-NLS-1$
+        assertEquals(DIAGRAM, string("return document.querySelector('details code').textContent;")); //$NON-NLS-1$
+    }
+
+    @Test
+    public void invalidMermaidAndBslKeepReadableCode() {
+        panel.addMessage("AI", "```mermaid\nunknown diagram syntax\n```\n\n```bsl\nСообщить(1);\n```", true); //$NON-NLS-1$ //$NON-NLS-2$
+        waitUntil(() -> number("return document.querySelectorAll('pre code').length;") == 2, //$NON-NLS-1$
+                "both original code blocks should be present"); //$NON-NLS-1$
+        assertEquals("unknown diagram syntax", string("return document.querySelector('.language-mermaid').textContent;")); //$NON-NLS-1$ //$NON-NLS-2$
+        assertEquals("Сообщить(1);", string("return document.querySelector('.language-bsl').textContent;")); //$NON-NLS-1$ //$NON-NLS-2$
+        assertEquals(0, number("return document.querySelectorAll('.mermaid-diagram, [data-mermaid][data-language=bsl]').length;")); //$NON-NLS-1$
+    }
+
+    @Test
+    public void mapToolResultRendersDiagramAndSourceLink() {
+        String callId = "map_fixture"; //$NON-NLS-1$
+        panel.addToolCallCards(List.of(new ToolCallDisplayData(callId, "edt_find_references", "{}"))); //$NON-NLS-1$ //$NON-NLS-2$
+        waitUntil(() -> number("return document.querySelectorAll('.tool-call').length;") == 1, //$NON-NLS-1$
+                "the map tool card was not created"); //$NON-NLS-1$
+
+        String link = "edf-source:/Test/src/CommonModules/Map/Module.bsl#L11"; //$NON-NLS-1$
+        panel.updateToolCallResult(callId, ToolCallStatus.SUCCESS, "Готово", //$NON-NLS-1$
+                "```mermaid\n" + DIAGRAM + "\n```\n\n[строка 11](<" + link + ">)", true); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+        waitUntil(this::isDiagramVisible, "the diagram did not render inside the tool card"); //$NON-NLS-1$
+        assertEquals(link, string("return document.querySelector('.tool-call-result-markdown a').getAttribute('href');")); //$NON-NLS-1$
+        assertEquals(1, number("return document.querySelectorAll('.tool-call-result-markdown .mermaid-diagram').length;")); //$NON-NLS-1$
+    }
+
+    private boolean isDiagramVisible() {
+        return booleanValue("var image = document.querySelector('.mermaid-diagram');" //$NON-NLS-1$
+                + "return !!image && image.complete && image.naturalWidth > 0 && image.clientWidth > 0;"); //$NON-NLS-1$
     }
 
     @Test

@@ -14,10 +14,25 @@ public record DcsUpsertParameterRequest(
         Boolean availableAsField,
         Boolean valueListAllowed,
         Boolean denyIncompleteValues,
-        Boolean useRestriction
+        Boolean useRestriction,
+        DcsStandardPeriod standardPeriod,
+        String expectedRevision
 ) {
 
+    public DcsUpsertParameterRequest(String projectName, String ownerFqn, String parameterName,
+            String expression, Boolean availableAsField, Boolean valueListAllowed, Boolean denyIncompleteValues, Boolean useRestriction, DcsStandardPeriod standardPeriod) {
+        this(projectName, ownerFqn, parameterName, expression,
+                availableAsField, valueListAllowed, denyIncompleteValues, useRestriction, standardPeriod, null);
+    }
+
+    public DcsUpsertParameterRequest(String projectName, String ownerFqn, String parameterName, String expression,
+            Boolean availableAsField, Boolean valueListAllowed, Boolean denyIncompleteValues, Boolean useRestriction) {
+        this(projectName, ownerFqn, parameterName, expression, availableAsField, valueListAllowed,
+                denyIncompleteValues, useRestriction, null);
+    }
+
     public void validate() {
+        DcsRevision.parse(expectedRevision);
         if (projectName == null || projectName.isBlank()) {
             throw new MetadataOperationException(
                     MetadataOperationCode.KNOWLEDGE_REQUIRED,

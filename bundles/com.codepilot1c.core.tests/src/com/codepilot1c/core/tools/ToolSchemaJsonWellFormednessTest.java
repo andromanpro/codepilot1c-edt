@@ -1,6 +1,7 @@
 package com.codepilot1c.core.tools;
 
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -105,6 +106,12 @@ public class ToolSchemaJsonWellFormednessTest {
         parseStrict("{\"properties\":{\"template\":{\"description\":\"path \\\"/state\\\" here\"}}}"); //$NON-NLS-1$
     }
 
+    @Test
+    public void rejectsValidJsonWithANonObjectRoot() {
+        assertThrows(IllegalStateException.class, () -> parseStrict("[]"));
+        assertThrows(IllegalStateException.class, () -> parseStrict("null"));
+    }
+
     /**
      * Parses one complete JSON document in strict mode.
      *
@@ -115,6 +122,9 @@ public class ToolSchemaJsonWellFormednessTest {
     private static void parseStrict(String json) throws Exception {
         try (JsonReader reader = new JsonReader(new StringReader(json))) {
             reader.setLenient(false);
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                throw new IllegalStateException("tool schema must have a JSON object at the root"); //$NON-NLS-1$
+            }
             reader.skipValue();
             if (reader.peek() != JsonToken.END_DOCUMENT) {
                 throw new IllegalStateException("trailing content after the JSON document"); //$NON-NLS-1$

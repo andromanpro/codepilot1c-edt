@@ -13,6 +13,7 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -133,11 +134,23 @@ public class FileSessionStore implements ISessionStore {
 
         Path file = getSessionFile(session.getId());
 
-        try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-            SessionData data = SessionData.from(session);
-            gson.toJson(data, writer);
+        Path temporaryFile = null;
+        try {
+            temporaryFile = Files.createTempFile(sessionsDirectory, "session-", ".tmp");
+            try (Writer writer = Files.newBufferedWriter(temporaryFile, StandardCharsets.UTF_8)) {
+                gson.toJson(SessionData.from(session), writer);
+            }
+            Files.move(temporaryFile, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            temporaryFile = null;
             logInfo("Сессия сохранена: " + session.getId());
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
+            if (temporaryFile != null) {
+                try {
+                    Files.deleteIfExists(temporaryFile);
+                } catch (IOException | SecurityException cleanupError) {
+                    e.addSuppressed(cleanupError);
+                }
+            }
             throw new SessionStoreException("Ошибка сохранения сессии: " + session.getId(), e);
         }
     }
@@ -337,6 +350,7 @@ public class FileSessionStore implements ISessionStore {
         String systemPrompt;
         String agentProfile;
         String modelId;
+        String connectionId;
         int totalTokens;
         List<MessageData> messages;
 
@@ -352,6 +366,7 @@ public class FileSessionStore implements ISessionStore {
             data.systemPrompt = session.getSystemPrompt();
             data.agentProfile = session.getAgentProfile();
             data.modelId = session.getModelId();
+            data.connectionId = session.getConnectionId();
             data.totalTokens = session.getTotalTokens();
             data.messages = session.getMessages().stream()
                     .map(MessageData::from)
@@ -369,6 +384,7 @@ public class FileSessionStore implements ISessionStore {
             session.setSystemPrompt(systemPrompt);
             session.setAgentProfile(agentProfile);
             session.setModelId(modelId);
+            session.setConnectionId(connectionId);
             session.setTotalTokens(totalTokens);
 
             if (messages != null) {

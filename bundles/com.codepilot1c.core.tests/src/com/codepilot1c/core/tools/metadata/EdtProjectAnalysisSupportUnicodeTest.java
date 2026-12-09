@@ -28,6 +28,36 @@ import com.google.gson.JsonParser;
 
 public class EdtProjectAnalysisSupportUnicodeTest {
 
+    @Test public void compactSearchPreservesWhitespaceCoordinatesAndGlobalPagination() {
+        Map<String,String> files = new LinkedHashMap<>();
+        files.put("CommonModules/One/Module.bsl", "  Needle one\n  Needle two\n");
+        files.put("CommonModules/Two/Module.bsl", "    Needle three  \n");
+        EdtProjectAnalysisSupport support = support(files);
+        JsonObject first = support.searchInCode(PROJECT, "needle", "text", "modules", true, 2, 0, "saved");
+        assertEquals(2, first.getAsJsonArray("results").size());
+        assertTrue(first.get("has_more").getAsBoolean());
+        assertEquals(2, first.get("next_offset").getAsInt());
+        JsonObject row = first.getAsJsonArray("results").get(0).getAsJsonObject();
+        assertEquals("  Needle one", row.get("text").getAsString());
+        assertEquals(3, row.get("column").getAsInt());
+        assertEquals(1, row.get("line").getAsInt());
+        JsonObject next = support.searchInCode(PROJECT, "needle", "text", "modules", true, 2, 2, "saved");
+        assertEquals(1, next.getAsJsonArray("results").size());
+        assertEquals("    Needle three  ", next.getAsJsonArray("results").get(0).getAsJsonObject().get("text").getAsString());
+        assertEquals(3, next.get("total_results").getAsInt());
+        assertTrue(!next.get("has_more").getAsBoolean());
+    }
+
+    @Test public void compactSearchIncludesDcsSourceAndRejectsInvalidArguments() {
+        String path = "Reports/Total/Templates/Main/Template.dcs";
+        EdtProjectAnalysisSupport support = support(Map.of(path, "<query>SELECT Total</query>\n"));
+        JsonObject result = support.searchInCode(PROJECT, "SELECT", "text", "dcs", true, 1, 0, "saved");
+        assertEquals(path, result.getAsJsonArray("results").get(0).getAsJsonObject().get("file_path").getAsString());
+        assertThrows(EdtToolException.class, () -> support.searchInCode(PROJECT, "[", "regex", "all", true, 1, 0, "saved"));
+        assertThrows(EdtToolException.class, () -> support.searchInCode(PROJECT, "x", "text", "unknown", true, 1, 0, "saved"));
+        assertThrows(EdtToolException.class, () -> support.searchInCode(PROJECT, "x", "text", "all", true, 0, 0, "saved"));
+    }
+
     private static final String PROJECT = "ДО.Артель"; //$NON-NLS-1$
     private static final String FIRST_PATH = "Catalogs/Тест/Forms/Форма1/Module.bsl"; //$NON-NLS-1$
     private static final String SECOND_PATH = "Catalogs/Тест/Forms/Форма2/Module.bsl"; //$NON-NLS-1$
@@ -229,6 +259,49 @@ public class EdtProjectAnalysisSupportUnicodeTest {
         assertEquals("same_module", edge.get("resolution").getAsString()); //$NON-NLS-1$ //$NON-NLS-2$
     }
 
+    @Test
+    public void qualifiedCommonCallsResolveSameNamedExportsWithoutLinkingObjectMethods() {
+        String first = "CommonModules/ПодготовкаФормы/Module.bsl";
+        String second = "CommonModules/ЭлементыФормы/Module.bsl";
+        String third = "CommonModules/ПостороннийМодуль/Module.bsl";
+        EdtProjectAnalysisSupport support = support(Map.of(
+                FIRST_PATH, """
+                        Процедура Обработать()
+                            ПодготовкаФормы.ДобавитьНадпись(ЭтаФорма);
+                            Объект.ДобавитьНадпись(ЭтаФорма);
+                            НайтиОбъект(). ДобавитьНадпись(ЭтаФорма);
+                            // ПостороннийМодуль.ДобавитьНадпись();
+                            Текст = "ПостороннийМодуль.ДобавитьНадпись()";
+                            ПостороннийМодуль.СлужебныйМетод();
+                        КонецПроцедуры
+                        """,
+                first, """
+                        Процедура ДобавитьНадпись(Форма) Экспорт
+                            ЭлементыФормы.ДобавитьНадпись(Форма.Элементы);
+                        КонецПроцедуры
+                        """,
+                second, """
+                        Процедура ДобавитьНадпись(Коллекция) Экспорт
+                        КонецПроцедуры
+                        """,
+                third, """
+                        Процедура ДобавитьНадпись() Экспорт
+                        КонецПроцедуры
+                        Процедура СлужебныйМетод()
+                        КонецПроцедуры
+                        """));
+
+        JsonArray callees = support.methodCallHierarchy(PROJECT, DUPLICATE_METHOD_FQN, FIRST_PATH, "callees", 2)
+                .getAsJsonArray("callees");
+        assertEquals(2, callees.size());
+        assertEquals(first, callees.get(0).getAsJsonObject().get("file_path").getAsString());
+        assertEquals(second, callees.get(1).getAsJsonObject().get("file_path").getAsString());
+        JsonObject edge = support.projectCallGraph(PROJECT, FIRST_PATH).getAsJsonArray("edges").get(0)
+                .getAsJsonObject();
+        assertEquals("qualified_common_module", edge.get("resolution").getAsString());
+        assertEquals("[2]", edge.getAsJsonArray("lines").toString());
+    }
+
     @Test(timeout = 5000L)
     public void projectCallGraphProcessesLargeModuleWithoutQuadraticTimeout() {
         StringBuilder source = new StringBuilder("#Область Методы\n"); //$NON-NLS-1$
@@ -322,7 +395,7 @@ public class EdtProjectAnalysisSupportUnicodeTest {
                 new Class<?>[] {IFile.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> name; //$NON-NLS-1$
-                    case "getFileExtension" -> "bsl"; //$NON-NLS-1$ //$NON-NLS-2$
+                    case "getFileExtension" -> name.substring(name.lastIndexOf('.') + 1);
                     case "getProject" -> project; //$NON-NLS-1$
                     case "getType" -> Integer.valueOf(IResource.FILE); //$NON-NLS-1$
                     case "exists" -> Boolean.TRUE; //$NON-NLS-1$

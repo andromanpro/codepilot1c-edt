@@ -321,15 +321,14 @@ public final class AgentRuntime implements AutoCloseable {
             if (result.isDone() || cancellation.isCancelled()) return;
             JsonObject arguments = parseArguments(call.argumentsJson());
             if (arguments == null) {
-                appendTool(call, ToolExecutionResult.failure(
+                acceptToolResult(call, calls, index, ToolExecutionResult.failure(
                         "MALFORMED_ARGUMENTS", "Tool arguments must be a JSON object")); //$NON-NLS-1$ //$NON-NLS-2$
-                executeCall(calls, index + 1);
                 return;
             }
             ToolDefinition definition = toolDefinition(call.name());
             if (definition == null) {
-                appendTool(call, ToolExecutionResult.failure("UNKNOWN_TOOL", "Requested tool is not available")); //$NON-NLS-1$ //$NON-NLS-2$
-                executeCall(calls, index + 1);
+                acceptToolResult(call, calls, index,
+                        ToolExecutionResult.failure("UNKNOWN_TOOL", "Requested tool is not available")); //$NON-NLS-1$ //$NON-NLS-2$
                 return;
             }
 
@@ -354,9 +353,8 @@ public final class AgentRuntime implements AutoCloseable {
                 return;
             }
             if (!decision.allowed()) {
-                appendTool(call, ToolExecutionResult.failure(
+                acceptToolResult(call, calls, index, ToolExecutionResult.failure(
                         "CONFIRMATION_DENIED", decision.reason())); //$NON-NLS-1$
-                executeCall(calls, index + 1);
                 return;
             }
             executeApproved(call, arguments, calls, index);
@@ -372,11 +370,31 @@ public final class AgentRuntime implements AutoCloseable {
                 return;
             }
             observe(stage, toolResult -> {
-                appendTool(call, toolResult == null
+                ToolExecutionResult outcome = toolResult == null
                         ? ToolExecutionResult.failure("TOOL_EXECUTION_FAILED", "Tool returned no result") //$NON-NLS-1$ //$NON-NLS-2$
-                        : toolResult);
-                executeCall(calls, index + 1);
+                        : toolResult;
+                acceptToolResult(call, calls, index, outcome);
             }, failure -> toolFailure(call, calls, index));
+        }
+
+        void acceptToolResult(ToolCall call, List<ToolCall> calls, int index, ToolExecutionResult outcome) {
+            appendTool(call, outcome);
+            ToolDefinition definition = toolDefinition(call.name());
+            if (outcome.returnsControl() || definition != null && definition.returnsControl()) {
+                for (int deferred = index + 1; deferred < calls.size(); deferred++) {
+                    if (result.isDone() || cancellation.isCancelled()) return;
+                    appendTool(calls.get(deferred), ToolExecutionResult.failure(
+                            "TOOL_NOT_EXECUTED", "Deferred after control returned to the caller"));
+                }
+                if (outcome.error()) {
+                    finish(AgentResult.Status.FAILED, null,
+                            new AgentError(AgentError.Code.TOOL_EXECUTION, "Control tool failed"));
+                } else {
+                    finish(AgentResult.Status.COMPLETED, outcome.message(), null);
+                }
+                return;
+            }
+            executeCall(calls, index + 1);
         }
 
         void approvalFailure(Throwable failure) {
@@ -388,9 +406,8 @@ public final class AgentRuntime implements AutoCloseable {
 
         void toolFailure(ToolCall call, List<ToolCall> calls, int index) {
             if (result.isDone()) return;
-            appendTool(call, ToolExecutionResult.failure(
+            acceptToolResult(call, calls, index, ToolExecutionResult.failure(
                     "TOOL_EXECUTION_FAILED", "Tool execution failed")); //$NON-NLS-1$ //$NON-NLS-2$
-            executeCall(calls, index + 1);
         }
 
         void appendTool(ToolCall call, ToolExecutionResult toolResult) {

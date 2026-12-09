@@ -2,7 +2,7 @@ package com.codepilot1c.core.mcp.host;
 
 import java.security.SecureRandom;
 import java.util.Locale;
-import java.util.Random;
+import java.util.Objects;
 
 /**
  * MCP host configuration.
@@ -58,6 +58,33 @@ public class McpHostConfig {
     private String exposedToolsFilter;
     private int sessionIdleTimeoutSeconds;
 
+    McpHostConfig copy() {
+        McpHostConfig copy = new McpHostConfig();
+        copy.enabled = enabled;
+        copy.httpEnabled = httpEnabled;
+        copy.bindAddress = bindAddress;
+        copy.port = port;
+        copy.bearerToken = bearerToken;
+        copy.authMode = authMode;
+        copy.llmEnabled = llmEnabled;
+        copy.mutationPolicy = mutationPolicy;
+        copy.sessionProfileId = sessionProfileId;
+        copy.exposedToolsFilter = exposedToolsFilter;
+        copy.sessionIdleTimeoutSeconds = sessionIdleTimeoutSeconds;
+        return copy;
+    }
+
+    boolean sameRuntimeSettings(McpHostConfig other) {
+        return enabled == other.enabled && httpEnabled == other.httpEnabled
+                && port == other.port && llmEnabled == other.llmEnabled
+                && sessionIdleTimeoutSeconds == other.sessionIdleTimeoutSeconds
+                && authMode == other.authMode && mutationPolicy == other.mutationPolicy
+                && Objects.equals(bindAddress, other.bindAddress)
+                && Objects.equals(bearerToken, other.bearerToken)
+                && Objects.equals(sessionProfileId, other.sessionProfileId)
+                && Objects.equals(exposedToolsFilter, other.exposedToolsFilter);
+    }
+
     public static McpHostConfig defaults() {
         McpHostConfig cfg = new McpHostConfig();
         cfg.enabled = true;
@@ -72,50 +99,6 @@ public class McpHostConfig {
         cfg.exposedToolsFilter = "*"; //$NON-NLS-1$
         cfg.sessionIdleTimeoutSeconds = DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS;
         return cfg;
-    }
-
-    /**
-     * Finds an available port in the default range 8765-8799.
-     * Tries the default port 8765 first, then random ports if it's busy.
-     */
-    private static int findAvailablePort() {
-        int defaultPort = 8765;
-        if (isPortAvailable(defaultPort)) {
-            return defaultPort;
-        }
-        Random random = new SecureRandom();
-        for (int i = 0; i < 35; i++) {
-            int port = 8765 + random.nextInt(35); // 8765-8799 range
-            if (isPortAvailable(port)) {
-                return port;
-            }
-        }
-        // Fallback to any available port
-        return findAnyAvailablePort();
-    }
-
-    /**
-     * Checks if a specific port is available for binding.
-     */
-    private static boolean isPortAvailable(int port) {
-        try (java.net.ServerSocket socket = new java.net.ServerSocket(port)) {
-            socket.setReuseAddress(true);
-            return true;
-        } catch (java.io.IOException e) {
-            return false;
-        }
-    }
-
-    /**
-     * Finds any available port from the dynamic port range.
-     */
-    private static int findAnyAvailablePort() {
-        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (java.io.IOException e) {
-            return 8765; // Fallback to default if everything fails
-        }
     }
 
     public static String generateToken() {

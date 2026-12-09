@@ -7,6 +7,7 @@
  */
 package com.codepilot1c.core.tools;
 
+import com.codepilot1c.core.session.AgentSourceChange;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
@@ -30,14 +31,31 @@ public class ToolResult {
     private final String errorMessage;
     private final ToolResultType type;
     private final JsonObject structuredData;
+    private final transient AgentSourceChange sourceChange;
 
     private ToolResult(boolean success, String content, String errorMessage,
             ToolResultType type, JsonObject structuredData) {
+        this(success, content, errorMessage, type, structuredData, null);
+    }
+
+    private ToolResult(boolean success, String content, String errorMessage,
+            ToolResultType type, JsonObject structuredData, AgentSourceChange sourceChange) {
+        this.sourceChange = sourceChange;
         this.success = success;
         this.content = content;
         this.errorMessage = errorMessage;
         this.type = type;
         this.structuredData = structuredData;
+    }
+
+    /** Local evidence used by the chat and worker review. The model response remains the same. */
+    public ToolResult withSourceChange(AgentSourceChange change) {
+        return change == null || !success ? this
+                : new ToolResult(true, content, errorMessage, type, structuredData, change);
+    }
+
+    public AgentSourceChange getSourceChange() {
+        return sourceChange;
     }
 
     /**
@@ -96,6 +114,11 @@ public class ToolResult {
      */
     public static ToolResult failure(String errorMessage) {
         return new ToolResult(false, null, errorMessage, ToolResultType.ERROR, null);
+    }
+
+    /** Ends a bounded worker turn on a control-tool validation failure. */
+    public static ToolResult handoffFailure(String errorMessage) {
+        return new ToolResult(false, null, errorMessage, ToolResultType.HANDOFF, null);
     }
 
     /**
@@ -293,6 +316,8 @@ public class ToolResult {
         FILE_LIST,
         /** Confirmation of action taken */
         CONFIRMATION,
+        /** Returns control from a bounded worker to its architect. */
+        HANDOFF,
         /** Error result */
         ERROR
     }

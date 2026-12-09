@@ -4,6 +4,18 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 import com._1c.g5.v8.dt.compare.model.MergeRule;
 public class EdtComparisonServiceTest {
+    @Test public void removalPreviewOnlyIncludesMetadataPresentOnTheBaselineSide() {
+        var baseline=com._1c.g5.v8.dt.compare.model.ComparisonSide.MAIN;
+        var candidate=com._1c.g5.v8.dt.compare.model.ComparisonSide.OTHER;
+        assertTrue(EdtComparisonService.isRemovalCandidate(stub(com._1c.g5.v8.dt.compare.model.TopComparisonNode.class,
+                (p,m,a)->m.getName().equals("getNodeSide")?baseline:true)));
+        assertFalse(EdtComparisonService.isRemovalCandidate(stub(com._1c.g5.v8.dt.compare.model.TopComparisonNode.class,
+                (p,m,a)->m.getName().equals("getNodeSide")?candidate:true)));
+        assertFalse(EdtComparisonService.isRemovalCandidate(stub(com._1c.g5.v8.dt.compare.model.TopComparisonNode.class,
+                (p,m,a)->false)));
+        assertFalse(EdtComparisonService.isRemovalCandidate(stub(com._1c.g5.v8.dt.compare.model.ReferenceCollectionElementComparisonNode.class,
+                (p,m,a)->m.getName().equals("getNodeSide")?baseline:true)));
+    }
     @Test public void mcpComparisonViewDoesNotRestoreExpiredNativeIds() {
         var id=java.util.UUID.randomUUID();
         var persisted=stub(org.eclipse.ui.IPersistableElement.class,(p,m,a)->null);

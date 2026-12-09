@@ -10,6 +10,16 @@ import org.junit.Test;
 
 public class MetadataRequestValidationServiceEnsureModuleArtifactTest {
 
+    @Test
+    public void normalizeRecordSetAliasAndSuffixToSamePayload() {
+        Map<String, Object> alias = service.normalizeEnsureModuleArtifactPayload(
+                "Demo", "InformationRegister.Entries", "record_set", null, null);
+        Map<String, Object> suffix = service.normalizeEnsureModuleArtifactPayload(
+                "Demo", "InformationRegister/Entries/RecordSetModule", null, null, null);
+        assertEquals("RECORD_SET", alias.get("module_kind"));
+        assertEquals(alias, suffix);
+    }
+
     private final MetadataRequestValidationService service = new MetadataRequestValidationService();
 
     @Test

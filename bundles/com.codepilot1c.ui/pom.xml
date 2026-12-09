@@ -13,5 +13,5 @@
 
     <artifactId>com.codepilot1c.ui</artifactId>
     <packaging>eclipse-plugin</packaging>
-    <name>EDT Agent Bridge - UI</name>
+    <name>1C Copilot - UI</name>
 </project>

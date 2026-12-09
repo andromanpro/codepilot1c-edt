@@ -13,8 +13,38 @@ public record InspectFormLayoutRequest(
         boolean includeTitles,
         boolean includeInvisible,
         int maxDepth,
-        int maxItems
+        int maxItems,
+        boolean checkBindings,
+        boolean includeConditionalAppearance,
+        PropertyQuery propertyQuery
 ) {
+    public record PropertyQuery(Integer itemId, String nameContains, int limit) {
+        public PropertyQuery {
+            if (limit < 1 || limit > 60 || nameContains == null || nameContains.length() > 120) {
+                throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                        "property_query requires limit in 1..60 and name_contains of at most 120 characters", false);
+            }
+        }
+    }
+
+    public InspectFormLayoutRequest(String projectName, String formFqn, boolean includeProperties,
+            boolean includeTitles, boolean includeInvisible, int maxDepth, int maxItems, boolean checkBindings,
+            boolean includeConditionalAppearance) {
+        this(projectName, formFqn, includeProperties, includeTitles, includeInvisible, maxDepth, maxItems,
+                checkBindings, includeConditionalAppearance, null);
+    }
+
+    public InspectFormLayoutRequest(String projectName, String formFqn, boolean includeProperties,
+            boolean includeTitles, boolean includeInvisible, int maxDepth, int maxItems) {
+        this(projectName, formFqn, includeProperties, includeTitles, includeInvisible, maxDepth, maxItems, false, false);
+    }
+
+    public InspectFormLayoutRequest(String projectName, String formFqn, boolean includeProperties,
+            boolean includeTitles, boolean includeInvisible, int maxDepth, int maxItems, boolean checkBindings) {
+        this(projectName, formFqn, includeProperties, includeTitles, includeInvisible, maxDepth, maxItems,
+                checkBindings, false);
+    }
+
     private static final int DEFAULT_MAX_DEPTH = 12;
     private static final int DEFAULT_MAX_ITEMS = 2000;
     private static final int MIN_MAX_DEPTH = 1;

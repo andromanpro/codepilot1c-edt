@@ -15,9 +15,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 import com.codepilot1c.core.evaluation.trace.AgentTraceSession;
 import com.codepilot1c.core.evaluation.trace.TraceEventType;
+import com.codepilot1c.core.gsd.GsdFeatureGate;
 import com.codepilot1c.core.logging.VibeLogger;
 import com.codepilot1c.core.model.ToolCall;
 import com.codepilot1c.core.tools.ToolRegistry.ToolResolution;
@@ -44,6 +46,7 @@ public class ToolExecutionService {
 
     private final ToolRegistry registry;
     private final ToolArgumentParser argumentParser;
+    private final Supplier<GsdFeatureGate.Availability> gsdAvailability;
 
     /**
      * Creates an execution service backed by the given registry.
@@ -51,6 +54,11 @@ public class ToolExecutionService {
      * @param registry the tool registry for tool lookup
      */
     public ToolExecutionService(ToolRegistry registry) {
+        this(registry, () -> GsdFeatureGate.getInstance().availability());
+    }
+
+    ToolExecutionService(ToolRegistry registry, Supplier<GsdFeatureGate.Availability> gsdAvailability) {
+        this.gsdAvailability = Objects.requireNonNull(gsdAvailability, "gsdAvailability");
         this.registry = registry;
         this.argumentParser = new ToolArgumentParser();
     }
@@ -190,6 +198,15 @@ public class ToolExecutionService {
             ToolCall toolCall, Map<String, Object> parameters,
             AgentTraceSession traceSession, String parentEventId,
             ToolExecutionContext context, ToolResolution resolution) {
+        return executeIfCurrent(toolCall, parameters, traceSession, parentEventId, context, resolution,
+                com.codepilot1c.runtime.agent.CancellationToken.none());
+    }
+
+    public Optional<CompletableFuture<ToolResult>> executeIfCurrent(
+            ToolCall toolCall, Map<String, Object> parameters,
+            AgentTraceSession traceSession, String parentEventId,
+            ToolExecutionContext context, ToolResolution resolution,
+            com.codepilot1c.runtime.agent.CancellationToken cancellation) {
         if (toolCall == null || resolution == null
                 || !Objects.equals(toolCall.getName(), resolution.name())) {
             return Optional.empty();
@@ -205,7 +222,7 @@ public class ToolExecutionService {
         LOG.debug("Executing exact tool with pre-parsed args: %s", toolCall.getName()); //$NON-NLS-1$
         return Optional.of(executeResolved(
                 toolCall, approvedParameters, traceSession, parentEventId,
-                context, exact.tool()));
+                context, exact.tool(), cancellation));
     }
 
     /**
@@ -231,6 +248,15 @@ public class ToolExecutionService {
             ToolCall toolCall, Map<String, Object> approvedParameters,
             AgentTraceSession traceSession, String parentEventId,
             ToolExecutionContext context, ITool tool) {
+        return executeResolved(toolCall, approvedParameters, traceSession, parentEventId, context, tool,
+                com.codepilot1c.runtime.agent.CancellationToken.none());
+    }
+
+    private CompletableFuture<ToolResult> executeResolved(
+            ToolCall toolCall, Map<String, Object> approvedParameters,
+            AgentTraceSession traceSession, String parentEventId,
+            ToolExecutionContext context, ITool tool,
+            com.codepilot1c.runtime.agent.CancellationToken cancellation) {
         ToolLogger toolLogger = ToolLogger.getInstance();
 
         boolean sensitive = isSensitive(tool);
@@ -250,7 +276,7 @@ public class ToolExecutionService {
         try {
             return executeParsed(toolCall, approvedParameters, tool, toolLogger,
                     traceSession, parentEventId, context != null ? context : ToolExecutionContext.unscoped(),
-                    sensitive);
+                    sensitive, cancellation);
         } catch (Exception e) {
             if (sensitive) {
                 LOG.error("Error executing tool %s: [omitted: sensitive tool]", toolCall.getName()); //$NON-NLS-1$
@@ -270,14 +296,32 @@ public class ToolExecutionService {
             ToolCall toolCall, Map<String, Object> parameters, ITool tool,
             ToolLogger toolLogger, AgentTraceSession traceSession, String parentEventId,
             ToolExecutionContext context, boolean sensitive) {
+        return executeParsed(toolCall, parameters, tool, toolLogger, traceSession, parentEventId, context, sensitive,
+                com.codepilot1c.runtime.agent.CancellationToken.none());
+    }
+
+    private CompletableFuture<ToolResult> executeParsed(
+            ToolCall toolCall, Map<String, Object> parameters, ITool tool,
+            ToolLogger toolLogger, AgentTraceSession traceSession, String parentEventId,
+            ToolExecutionContext context, boolean sensitive,
+            com.codepilot1c.runtime.agent.CancellationToken cancellation) {
         LOG.debug("Parsed parameters: %s", sensitive ? java.util.Map.of("content_omitted", true) : com.codepilot1c.core.logging.LogSanitizer.safeArguments(parameters)); //$NON-NLS-1$
 
         // This is the single final dispatch gate shared by raw, pre-parsed,
         // context-scoped, and exact-slot execution paths. Keep it immediately
         // before the only ITool.execute invocation in this service.
-        if (!true) {
-            ToolResult failResult = gsdDisabledResult(toolCall.getName());
-            LOG.warn("Blocking disabled GSD tool: %s", toolCall.getName()); //$NON-NLS-1$
+        GsdFeatureGate.Availability availability = gsdAvailability.get();
+        boolean gsdInvocation = GsdFeatureGate.isGsdTool(toolCall.getName())
+                || context != null && GsdFeatureGate.isGsdProfile(context.parentProfileId());
+        if (gsdInvocation && availability != GsdFeatureGate.Availability.AVAILABLE) {
+            ToolResult failResult;
+            if (availability == GsdFeatureGate.Availability.DISABLED) {
+                failResult = gsdDisabledResult(toolCall.getName());
+                LOG.warn("Blocking disabled GSD tool: %s", toolCall.getName()); //$NON-NLS-1$
+            } else {
+                failResult = gsdUnsupportedResult(toolCall.getName());
+                LOG.debug("Blocking platform-unavailable GSD invocation: %s", toolCall.getName());
+            }
             toolLogger.logToolCallResult(-1, toolCall.getName(), failResult, 0, sensitive);
             String traceToolCallEventId = writeToolCallTrace(
                     traceSession, parentEventId, toolCall, parameters, tool);
@@ -295,7 +339,11 @@ public class ToolExecutionService {
         int callId = toolLogger.logToolCallStart(toolCall.getName(), sensitive ? java.util.Map.of("content_omitted", true) : routedParameters);
         long startTime = System.currentTimeMillis();
 
-        return tool.execute(routedParameters, context)
+        Runnable finishDiagnostic=com.codepilot1c.core.edt.development.UiLagMonitor.track(toolCall.getName());
+        CompletableFuture<ToolResult> execution;
+        try { execution=tool.execute(routedParameters, context, cancellation); }
+        catch(RuntimeException | Error failure){finishDiagnostic.run();throw failure;}
+        return execution.whenComplete((value,error)->finishDiagnostic.run())
                 .thenApply(result -> {
                     long duration = System.currentTimeMillis() - startTime;
                     toolLogger.logToolCallResult(callId, toolCall.getName(), result, duration, sensitive);
@@ -337,7 +385,26 @@ public class ToolExecutionService {
      * project hint; neither value is treated as authorization. Explicit paths remain intact
      * so the GSD guard can compare them with the captured identity and fail closed.
      */
-    private static Map<String, Object> routeCapturedGsdIdentity(String toolName, Map<String,Object> parameters, ToolExecutionContext context) { return parameters; }
+    private static Map<String, Object> routeCapturedGsdIdentity(
+            String toolName, Map<String, Object> parameters, ToolExecutionContext context) {
+        if (!GsdFeatureGate.isGsdTool(toolName)
+                || context == null
+                || !context.isScoped()
+                || context.projectPath().isBlank()
+                || context.sessionId().isBlank()) {
+            return parameters;
+        }
+
+        boolean omitted = !parameters.containsKey("project_path"); //$NON-NLS-1$
+        Object requested = parameters.get("project_path"); //$NON-NLS-1$
+        if (!omitted && !isNaturalProjectHint(requested)) {
+            return parameters;
+        }
+
+        Map<String, Object> routed = new LinkedHashMap<>(parameters);
+        routed.put("project_path", context.projectPath()); //$NON-NLS-1$
+        return Collections.unmodifiableMap(routed);
+    }
 
     private static boolean isNaturalProjectHint(Object requested) {
         if (!(requested instanceof String text) || text.isBlank()
@@ -370,6 +437,18 @@ public class ToolExecutionService {
         data.addProperty("operation", toolName != null ? toolName : ""); //$NON-NLS-1$ //$NON-NLS-2$
         data.addProperty("error_code", GSD_DISABLED_ERROR); //$NON-NLS-1$
         return ToolResult.failure("GSD is disabled", data); //$NON-NLS-1$
+    }
+
+    /** Deterministic result for this release's known Windows GSD limitation. */
+    public static ToolResult gsdUnsupportedResult(String toolName) {
+        JsonObject data = com.codepilot1c.core.gsd.GsdWorkflowService.buildResult(
+                false, toolName != null ? toolName : "", 0, null,
+                com.codepilot1c.core.gsd.GsdWorkflowService.ERR_UNSUPPORTED);
+        data.addProperty("feature", "gsd");
+        data.addProperty("reason_code", "windows_unsupported");
+        data.addProperty("retryable", false);
+        data.addProperty("message", GsdFeatureGate.WINDOWS_UNSUPPORTED_MESSAGE);
+        return ToolResult.failure(GsdFeatureGate.WINDOWS_UNSUPPORTED_MESSAGE, data);
     }
 
     /**

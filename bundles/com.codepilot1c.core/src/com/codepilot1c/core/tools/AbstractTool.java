@@ -19,6 +19,7 @@ import org.eclipse.core.runtime.IStatus;
 import org.eclipse.core.runtime.Platform;
 import org.eclipse.core.runtime.Status;
 import org.osgi.framework.Bundle;
+import com.codepilot1c.runtime.agent.CancellationToken;
 
 /**
  * Base class for tool implementations.
@@ -138,6 +139,12 @@ public abstract class AbstractTool implements ITool {
     @Override
     public final CompletableFuture<ToolResult> execute(
             Map<String, Object> parameters, ToolExecutionContext context) {
+        return execute(parameters, context, null);
+    }
+
+    @Override
+    public final CompletableFuture<ToolResult> execute(Map<String, Object> parameters,
+            ToolExecutionContext context, CancellationToken cancellation) {
         try {
             // Run before interceptors
             Map<String, Object> effectiveArgs = parameters;
@@ -150,12 +157,18 @@ public abstract class AbstractTool implements ITool {
                 effectiveArgs = modified.get();
             }
 
+            if (effectiveArgs.containsKey("response")) {
+                try { com.codepilot1c.core.edt.development.AgentResponses.validateOptions(effectiveArgs.get("response")); }
+                catch (IllegalArgumentException e) {
+                    return CompletableFuture.completedFuture(com.codepilot1c.core.edt.development.AgentErrors.failure(name,"response_validation",e,true));
+                }
+            }
             long startTime = System.currentTimeMillis();
             ToolParameters params = new ToolParameters(effectiveArgs);
             ToolExecutionContext effectiveContext = context != null
                     ? context
                     : ToolExecutionContext.unscoped();
-            return doExecute(params, effectiveContext).thenApply(result -> {
+            return doExecute(params, effectiveContext, cancellation).thenApply(result -> {
                 // Run after interceptors
                 long duration = System.currentTimeMillis() - startTime;
                 ToolResult effective = result;
@@ -194,6 +207,12 @@ public abstract class AbstractTool implements ITool {
     protected CompletableFuture<ToolResult> doExecute(
             ToolParameters params, ToolExecutionContext context) {
         return doExecute(params);
+    }
+
+    /** Compatibility bridge for tools that do not implement cooperative cancellation. */
+    protected CompletableFuture<ToolResult> doExecute(ToolParameters params, ToolExecutionContext context,
+            CancellationToken cancellation) {
+        return doExecute(params, context);
     }
 
     private ILog createLogger() {

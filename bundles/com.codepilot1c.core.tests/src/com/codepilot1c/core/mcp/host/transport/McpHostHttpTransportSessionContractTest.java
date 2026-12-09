@@ -24,9 +24,14 @@ import com.codepilot1c.core.mcp.host.McpHostConfig;
 import com.codepilot1c.core.mcp.host.McpHostRequestRouter;
 import com.codepilot1c.core.mcp.host.McpToolExposurePolicy;
 import com.codepilot1c.core.mcp.host.prompt.IMcpPromptProvider;
+import com.codepilot1c.core.mcp.host.session.McpHostSession;
+import com.codepilot1c.core.mcp.model.McpContent;
+import com.codepilot1c.core.mcp.model.McpMessage;
 import com.codepilot1c.core.mcp.model.McpPrompt;
 import com.codepilot1c.core.mcp.model.McpPromptResult;
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 
 /**
@@ -53,7 +58,7 @@ public class McpHostHttpTransportSessionContractTest {
     }
 
     @Test
-    public void loopbackOriginCanInitializeWithBearer() throws Exception {
+    public void loopbackOriginCanInitializeWithoutAuthentication() throws Exception {
         try (TransportFixture fixture = new TransportFixture(Duration.ofMinutes(1), Clock.systemUTC())) {
             HttpResponse<String> response = fixture.post(INITIALIZE,
                     Map.of("Origin", "http://localhost:3000")); //$NON-NLS-1$ //$NON-NLS-2$
@@ -158,18 +163,64 @@ public class McpHostHttpTransportSessionContractTest {
         return new Gson().fromJson(value, new TypeToken<Map<String, Object>>() { }.getType());
     }
 
+    @Test
+    public void structuredResultPreservesExplicitNullsForJsonAndSse() throws Exception {
+        JsonObject primary = JsonParser.parseString(
+                "{\"process_diagnostics\":{\"final_process\":{\"pid\":123,\"parent_pid\":null}},"
+                + "\"rows\":[{\"value\":null}],\"precise\":12345678901234567890.12345678}")
+                .getAsJsonObject();
+        McpHostRequestRouter router = new McpHostRequestRouter(null, List.of(), null,
+                McpHostConfig.MutationPolicy.ALLOW) {
+            @Override
+            public McpMessage route(McpMessage request, McpHostSession session) {
+                McpMessage response = new McpMessage();
+                response.setRawId(request.getRawId());
+                response.setResult(Map.of("structuredContent", primary,
+                        "content", List.of(McpContent.text("primary result"))));
+                return response;
+            }
+        };
+        try (TransportFixture fixture = new TransportFixture(Duration.ofMinutes(1), Clock.systemUTC(), router)) {
+            String session = fixture.post(INITIALIZE, Map.of()).headers()
+                    .firstValue("Mcp-Session-Id").orElseThrow();
+            for (String accept : List.of("application/json", "text/event-stream")) {
+                HttpResponse<String> response = fixture.post(TOOLS_LIST,
+                        Map.of("Mcp-Session-Id", session, "Accept", accept));
+                assertEquals(200, response.statusCode());
+                String body = response.body();
+                if (accept.equals("text/event-stream")) {
+                    body = body.lines().filter(line -> line.startsWith("data: "))
+                            .map(line -> line.substring(6)).findFirst().orElseThrow();
+                }
+                JsonObject envelope = JsonParser.parseString(body).getAsJsonObject();
+                assertEquals(primary, envelope.getAsJsonObject("result").get("structuredContent"));
+                JsonObject text = envelope.getAsJsonObject("result").getAsJsonArray("content")
+                        .get(0).getAsJsonObject();
+                assertEquals(2, text.size());
+                assertEquals("text", text.get("type").getAsString());
+                assertEquals("primary result", text.get("text").getAsString());
+                assertFalse(envelope.has("method"));
+                assertFalse(envelope.has("params"));
+                assertFalse(envelope.has("error"));
+            }
+        }
+    }
+
     private static final class TransportFixture implements AutoCloseable {
         private final McpHostHttpTransport transport;
         private final HttpClient client = HttpClient.newHttpClient();
         private final int port;
 
         TransportFixture(Duration ttl, Clock clock) {
-            McpHostRequestRouter router = new McpHostRequestRouter(
+            this(ttl, clock, new McpHostRequestRouter(
                     new AllowAllExposurePolicy(), List.of(), new EmptyPromptProvider(),
-                    McpHostConfig.MutationPolicy.ALLOW);
+                    McpHostConfig.MutationPolicy.ALLOW));
+        }
+
+        TransportFixture(Duration ttl, Clock clock, McpHostRequestRouter router) {
             transport = new McpHostHttpTransport("127.0.0.1", 0, //$NON-NLS-1$
-                    new McpBearerAuthorization("127.0.0.1", 0, "session-contract-token"), router, //$NON-NLS-1$ //$NON-NLS-2$
-                    McpHostConfig.AuthMode.BEARER_ONLY, ttl, clock);
+                    new McpHostOAuthService("127.0.0.1", 0, ""), router, //$NON-NLS-1$ //$NON-NLS-2$
+                    McpHostConfig.AuthMode.NONE, ttl, clock);
             transport.start();
             port = transport.getBoundPort();
         }
@@ -186,7 +237,6 @@ public class McpHostHttpTransportSessionContractTest {
 
         private HttpRequest.Builder request(Map<String, String> headers) {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/mcp")); //$NON-NLS-1$ //$NON-NLS-2$
-            request.timeout(Duration.ofSeconds(5)).header("Authorization","Bearer session-contract-token");
             headers.forEach(request::header);
             return request;
         }

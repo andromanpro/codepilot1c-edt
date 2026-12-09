@@ -84,6 +84,7 @@ def main():
   check('native_restore_and_full_reload',result.get('restore_verified') and result.get('application_bound') and result.get('update_mode')=='full' and result.get('equality')=='EQUAL')
   new=apply('edt_project_from_application',{'mode':'create','project':imported,'project_path':str(out/imported),'database_path':str(database),'runtime_version':a.runtime_version,'disposable_test_project':True,'reassign_from_project':source},'import_new')
   check('native_import_model_and_binding',new.get('model_ready') and new.get('application_bound'))
+  check('native_import_semantic_readiness',new.get('semantic_state_at_import') in {'imported','building','ready'} and new.get('semantic_readiness_path')=='/health/ready')
   check('imported_configuration_contains_project_change',(out/imported/'src/CommonModules/SourceOwned/SourceOwned.mdo').is_file())
   c.mutate('create_metadata',{'project':source,'kind':'CommonModule','name':'DestinationOnly','properties':{'server':True,'externalConnection':True,'clientOrdinaryApplication':True}})
   prepared=apply('edt_project_from_application',{'mode':'compare','project':source,'database_path':str(database),'runtime_version':a.runtime_version},'prepare_compare')

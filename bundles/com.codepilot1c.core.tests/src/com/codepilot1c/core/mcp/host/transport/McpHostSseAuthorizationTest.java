@@ -9,7 +9,7 @@ import org.junit.Test;
 public class McpHostSseAuthorizationTest {
     @Test public void sseRejectsAnonymousAndInvalidBearerButAcceptsValidBearer() throws Exception {
         McpHostHttpTransport transport=new McpHostHttpTransport("127.0.0.1",0,
-                new McpBearerAuthorization("127.0.0.1",0,"review-fixture-token"),null,McpHostConfig.AuthMode.BEARER_ONLY);
+                new McpHostOAuthService("127.0.0.1",0,"review-fixture-token"),null,McpHostConfig.AuthMode.BEARER_ONLY);
         transport.start();
         try {
             HttpClient client=HttpClient.newHttpClient();
@@ -28,7 +28,7 @@ public class McpHostSseAuthorizationTest {
             }
         } finally {transport.stop();}
     }
-    private McpHostHttpTransport fixture(){return new McpHostHttpTransport("127.0.0.1",0,new McpBearerAuthorization("127.0.0.1",0,"review-fixture-token"),null,McpHostConfig.AuthMode.BEARER_ONLY);}
+    private McpHostHttpTransport fixture(){return new McpHostHttpTransport("127.0.0.1",0,new McpHostOAuthService("127.0.0.1",0,"review-fixture-token"),null,McpHostConfig.AuthMode.BEARER_ONLY);}
     @Test public void oversizedDeclaredBodyIsRejectedBeforeReadingOrRouting()throws Exception{
         var transport=fixture();transport.start();
         try(var socket=new java.net.Socket("127.0.0.1",transport.getBoundPort())){

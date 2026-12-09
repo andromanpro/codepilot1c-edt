@@ -1,50 +1,39 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
 package com.codepilot1c.core.internal;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.*;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-
+import java.util.zip.ZipFile;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 import org.junit.Test;
-import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
+/** Checks the Eclipse application descriptor in the actual shipped core JAR. */
 public class HeadlessApplicationExtensionTest {
-
-    @Test
-    public void declaresCanonicalApplicationUsingOfficialRunShape() throws Exception {
-        Path pluginXml = Path.of("..", "com.codepilot1c.core", "plugin.xml").toAbsolutePath().normalize();
-        assertTrue("core plugin.xml must be available from the bundle test module", Files.isRegularFile(pluginXml));
-        Document document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(pluginXml.toFile());
-
-        NodeList extensions = document.getElementsByTagName("extension"); //$NON-NLS-1$
-        Element headlessExtension = null;
-        for (int i = 0; i < extensions.getLength(); i++) {
-            Element extension = (Element) extensions.item(i);
-            if ("org.eclipse.core.runtime.applications".equals(extension.getAttribute("point")) //$NON-NLS-1$
-                    && "headless".equals(extension.getAttribute("id"))) { //$NON-NLS-1$
-                headlessExtension = extension;
-                break;
+    @Test public void packagedCoreDeclaresTheCanonicalLoadableHeadlessApplication() throws Exception {
+        String artifact = System.getProperty("core.bundle.path");
+        assertNotNull("Exact core artifact path is required", artifact);
+        try (ZipFile bundle = new ZipFile(artifact);
+                var input = bundle.getInputStream(bundle.getEntry("plugin.xml"))) {
+            var document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(input);
+            NodeList extensions = document.getElementsByTagName("extension");
+            Element descriptor = null;
+            for (int index = 0; index < extensions.getLength(); index++) {
+                Element candidate = (Element) extensions.item(index);
+                if ("headless".equals(candidate.getAttribute("id"))
+                        && "org.eclipse.core.runtime.applications".equals(candidate.getAttribute("point"))) {
+                    descriptor = candidate;
+                }
             }
+            assertNotNull("The packaged headless application registration is missing", descriptor);
+            Element application = (Element) descriptor.getElementsByTagName("application").item(0);
+            assertEquals("singleton-global", application.getAttribute("cardinality"));
+            assertEquals("main", application.getAttribute("thread"));
+            Element run = (Element) application.getElementsByTagName("run").item(0);
+            assertEquals("com.codepilot1c.core.internal.HeadlessApplication", run.getAttribute("class"));
+            assertNotNull(Class.forName(run.getAttribute("class")).getConstructor());
         }
-        assertNotNull(headlessExtension);
-
-        Element application = (Element) headlessExtension.getElementsByTagName("application").item(0); //$NON-NLS-1$
-        assertNotNull(application);
-        assertFalse(application.hasAttribute("id")); //$NON-NLS-1$
-        assertFalse(application.hasAttribute("class")); //$NON-NLS-1$
-        assertEquals("singleton-global", application.getAttribute("cardinality")); //$NON-NLS-1$
-        assertEquals("main", application.getAttribute("thread")); //$NON-NLS-1$
-        assertEquals("true", application.getAttribute("visible")); //$NON-NLS-1$
-
-        Element run = (Element) application.getElementsByTagName("run").item(0); //$NON-NLS-1$
-        assertNotNull(run);
-        assertEquals("com.codepilot1c.core.internal.HeadlessApplication", run.getAttribute("class")); //$NON-NLS-1$
     }
 }

@@ -52,14 +52,14 @@ public class McpClient implements AutoCloseable {
     private String preferredProtocolVersion;
     private String negotiatedProtocolVersion;
     private McpServerCapabilities serverCapabilities;
-    private List<McpTool> tools = new ArrayList<>();
+    private volatile List<McpTool> tools = new ArrayList<>();
     private List<McpResource> resources = new ArrayList<>();
     private List<McpPrompt> prompts = new ArrayList<>();
 
     private final Gson gson = new Gson();
 
     // Listener for tools list changes (e.g., for re-registering in ToolRegistry)
-    private java.util.function.Consumer<List<McpTool>> toolsChangedListener;
+    private volatile java.util.function.Consumer<List<McpTool>> toolsChangedListener;
     private Function<McpMessage, CompletableFuture<McpMessage>> serverRequestHandler;
 
     /**
@@ -169,8 +169,9 @@ public class McpClient implements AutoCloseable {
             listTools().thenAccept(newTools -> {
                 this.tools = newTools;
                 LOG.info("Refreshed tools for %s: %d tools", serverName, newTools.size()); //$NON-NLS-1$
-                if (toolsChangedListener != null) {
-                    toolsChangedListener.accept(newTools);
+                var listener = toolsChangedListener;
+                if (listener != null) {
+                    listener.accept(newTools);
                 }
             }).exceptionally(e -> {
                 LOG.warn("Failed to refresh tools for %s: %s", serverName, e.getMessage()); //$NON-NLS-1$

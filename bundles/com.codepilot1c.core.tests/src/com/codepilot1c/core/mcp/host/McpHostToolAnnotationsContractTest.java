@@ -98,7 +98,7 @@ public class McpHostToolAnnotationsContractTest {
         McpMessage request = new McpMessage();
         request.setId("annotations-list"); //$NON-NLS-1$
         request.setMethod("tools/list"); //$NON-NLS-1$
-        request.setParams(Map.of());
+        request.setParams(Map.of("profile", "legacy"));
 
         McpMessage response = router.route(request, new McpHostSession("annotations-test")); //$NON-NLS-1$
         assertFalse(response.isErrorResponse());

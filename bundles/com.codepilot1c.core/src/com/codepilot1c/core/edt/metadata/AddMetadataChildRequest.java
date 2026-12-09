@@ -36,6 +36,10 @@ public record AddMetadataChildRequest(
                     MetadataOperationCode.INVALID_METADATA_NAME,
                     "Invalid metadata child name: " + name, false); //$NON-NLS-1$
         }
+        if (childKind == MetadataChildKind.TEMPLATE) {
+            // Refuse unknown or unsupported types before any BM mutation.
+            TemplateArtifact.requestedTemplates(this);
+        }
     }
 
     public boolean hasSingleName() {

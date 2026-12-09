@@ -15,8 +15,7 @@ import com.codepilot1c.core.edt.forms.BslHandlerStubGenerator.StubText;
  * whatsoever (rollback of the EMF model slot is 07-03's concern, not this class's).
  *
  * <p>Sequence: read current module text -&gt; scan for an existing procedure of the
- * target name (ScriptVariant-correct regex, STUB-01/Pitfall 5) -&gt; if found with a
- * non-empty body OR a different signature, leave the text byte-for-byte untouched and
+ * target name in either BSL syntax -&gt; if found, leave the text byte-for-byte untouched and
  * return {@link StubWriteOutcome#SKIPPED_EXISTING_WARN} (a benign warn, never a rollback
  * trigger — Pitfall 3) -&gt; otherwise place the generated procedure in its exact
  * model-derived standard region when the pure-text planner proves the placement safe,
@@ -29,11 +28,9 @@ import com.codepilot1c.core.edt.forms.BslHandlerStubGenerator.StubText;
  */
 public class BslHandlerStubWriter {
 
-    private static final Pattern RU_PROCEDURE_PATTERN = Pattern.compile(
-            "(?s)Процедура\\s+([\\p{L}0-9_]+)\\s*\\([^)]*\\).*?КонецПроцедуры"); //$NON-NLS-1$
-
-    private static final Pattern EN_PROCEDURE_PATTERN = Pattern.compile(
-            "(?s)Procedure\\s+([\\p{L}0-9_]+)\\s*\\([^)]*\\).*?EndProcedure"); //$NON-NLS-1$
+    private static final Pattern METHOD_DECLARATION = Pattern.compile(
+            "^[\\h\\uFEFF]*(?:Процедура|Procedure|Функция|Function)\\s+([\\p{L}\\p{N}_]+)\\s*\\(", //$NON-NLS-1$
+            Pattern.MULTILINE | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private final ModuleFileWriter writer;
 
@@ -49,8 +46,7 @@ public class BslHandlerStubWriter {
      * @param handlerName the target procedure name
      * @param stub the already-generated {@link StubText} (directive + signature + full
      *             procedure text) produced by {@link BslHandlerStubGenerator}
-     * @param variant the configuration's {@link ScriptVariant}, selecting the RU vs EN
-     *                existing-procedure detection pattern (Pitfall 5)
+     * @param variant the configuration's {@link ScriptVariant} for placing the generated region
      * @return the {@link StubWriteOutcome} the caller (07-03) switches on
      */
     public StubWriteOutcome write(String modulePath, String handlerName, StubText stub, ScriptVariant variant) {
@@ -77,8 +73,7 @@ public class BslHandlerStubWriter {
             currentText = ""; //$NON-NLS-1$
         }
 
-        ExistingProcedureMatch existing = findExistingProcedure(currentText, handlerName, variant);
-        if (existing != null) {
+        if (declaresMethod(currentText, handlerName)) {
             // Present with a non-empty body, OR present with a different signature: leave
             // untouched, surface a warning (Pitfall 3 -- never a rollback trigger).
             // Present and matching exactly is also a benign idempotent no-op.
@@ -118,47 +113,25 @@ public class BslHandlerStubWriter {
         } catch (RuntimeException e) {
             return StubWriteOutcome.WRITE_FAILURE;
         }
-        if (reRead == null || !reRead.contains(handlerName)) {
+        if (reRead == null || !declaresMethod(reRead, handlerName)) {
             return StubWriteOutcome.WRITE_FAILURE;
         }
         return StubWriteOutcome.WRITTEN;
     }
 
     /**
-     * Scans {@code moduleText} for a procedure declaration whose captured name equals
-     * {@code handlerName}, using the ScriptVariant-correct pattern (RU {@code Процедура}
-     * for non-{@link ScriptVariant#ENGLISH}, EN {@code Procedure} for
-     * {@link ScriptVariant#ENGLISH} -- Pitfall 5). Matches only real procedure
-     * declarations (the regex requires the {@code Процедура}/{@code Procedure} keyword
-     * immediately before the name), so a handler name appearing only inside a comment or
-     * string literal elsewhere in the module is correctly treated as absent.
+     * BSL accepts both keyword languages in the same module and compares method names
+     * case-insensitively. Restrict matching to declaration lines so comments and
+     * multiline string continuation lines cannot masquerade as methods.
      */
-    private ExistingProcedureMatch findExistingProcedure(String moduleText, String handlerName, ScriptVariant variant) {
-        Pattern pattern = BslKeywords.isRussian(variant) ? RU_PROCEDURE_PATTERN : EN_PROCEDURE_PATTERN;
-        Matcher matcher = pattern.matcher(moduleText);
+    private boolean declaresMethod(String moduleText, String handlerName) {
+        Matcher matcher = METHOD_DECLARATION.matcher(moduleText);
         while (matcher.find()) {
-            String matchedName = matcher.group(1);
-            if (handlerName.equals(matchedName)) {
-                String fullMatch = matcher.group();
-                return new ExistingProcedureMatch(fullMatch);
+            if (handlerName.equalsIgnoreCase(matcher.group(1))) {
+                return true;
             }
         }
-        return null;
-    }
-
-    /**
-     * Holds the matched existing-procedure text for signature/body inspection. Kept
-     * intentionally minimal: this plan only needs to know that a procedure of the target
-     * name already exists (a same-name match is treated as "already handled, warn" per
-     * Pitfall 3, regardless of whether the body/signature matches exactly or differs --
-     * both are non-rollback-triggering outcomes).
-     */
-    private static final class ExistingProcedureMatch {
-        private final String text;
-
-        ExistingProcedureMatch(String text) {
-            this.text = text;
-        }
+        return false;
     }
 
     /**
@@ -170,14 +143,14 @@ public class BslHandlerStubWriter {
         /** The stub was appended and its presence was verified on re-read. */
         WRITTEN,
         /**
-         * A procedure with the target name already existed (non-empty body, different
+         * A method with the target name already existed (non-empty body, different
          * signature, or an exact idempotent match) -- left untouched, a benign warning,
          * NOT a failure and NOT a rollback trigger.
          */
         SKIPPED_EXISTING_WARN,
         /**
          * The injected writer's {@code write(...)} threw, or the post-write re-read did
-         * not contain the handler name -- the both-or-neither signal 07-03 uses to trigger
+         * not contain the handler declaration -- the both-or-neither signal 07-03 uses to trigger
          * the compensating model-slot rollback.
          */
         WRITE_FAILURE

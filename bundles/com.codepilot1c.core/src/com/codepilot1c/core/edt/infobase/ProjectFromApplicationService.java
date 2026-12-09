@@ -86,6 +86,14 @@ public class ProjectFromApplicationService {
                 result.put("status","completed");result.put("application_bound",bind);
                 if(previous!=null) result.put("reassigned_from_project",previous);
                 result.put("project_path",target.toString());result.put("model_ready",true);
+                String semanticState;
+                try {
+                    semanticState = gateway.semanticProjectState(project);
+                } catch (RuntimeException | LinkageError unavailable) {
+                    semanticState = "unknown";
+                }
+                result.put("semantic_state_at_import",semanticState);
+                result.put("semantic_readiness_path","/health/ready");
                 if(flag(a,"disposable_test_project",false)) {
                     result.put("disposable_test_project",true);result.put("snapshot_project",targetName);
                     result.put("snapshot_path",target.toString());result.put("snapshot_hash",treeHash(target));

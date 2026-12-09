@@ -17,6 +17,13 @@ import com.google.gson.JsonParser;
 public class WorkspaceCopyTransformToolTest {
 
     @Test
+    public void mixedLfAndCrLfRemainLfWhenTheFirstLineUsesLf() {
+        var result = WorkspaceCopyTransformSupport.transform("first\nsecond\r\n",
+                List.of(new WorkspaceCopyTransformSupport.PlainReplacement("first", "new\r\nfirst")), List.of(), true);
+        assertEquals("new\nfirst\nsecond\r\n", result.content());
+    }
+
+    @Test
     public void transformCountsPlainAndRegexReplacementsAndPreservesEol() {
         String source = "Вызов(аи_АртельБоты);\r\n"
                 + "Константы.аи_АртельTenantID.Получить();\r\n"

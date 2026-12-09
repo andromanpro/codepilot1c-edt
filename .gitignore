@@ -14,6 +14,8 @@ bundles/com.codepilot1c.core/lib/codepilot-runtime-kernel.jar
 .playwright-mcp/
 .scripts/
 tools/__pycache__/
+/tools/worker-pilot/dsh_worker_sdk_manifest.json
+/javac.*.args
 .qwen-runtime-surface/
 skills-lock.json
 

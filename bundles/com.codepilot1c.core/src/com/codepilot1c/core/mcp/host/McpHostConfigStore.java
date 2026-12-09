@@ -26,6 +26,13 @@ public class McpHostConfigStore {
     }
 
     public McpHostConfig load() {
+        McpHostConfig cfg = loadStored();
+        applySystemOverrides(cfg);
+        return cfg;
+    }
+
+    /** Returns the persisted preferences without applying process-local settings. */
+    public McpHostConfig loadStored() {
         IEclipsePreferences prefs = InstanceScope.INSTANCE.getNode(VibeCorePlugin.PLUGIN_ID);
         McpHostConfig cfg = McpHostConfig.defaults();
         cfg.setEnabled(prefs.getBoolean(VibePreferenceConstants.PREF_MCP_HOST_ENABLED, cfg.isEnabled()));
@@ -48,17 +55,23 @@ public class McpHostConfigStore {
             VibePreferenceConstants.PREF_MCP_HOST_SESSION_IDLE_TIMEOUT_SECONDS,
             cfg.getSessionIdleTimeoutSeconds()));
 
-        String token = SecureStorageUtil.retrieveSecurely(TOKEN_SECURE_KEY, ""); //$NON-NLS-1$
-        if (token.isBlank()) {
-            token = McpHostConfig.generateToken();
-            SecureStorageUtil.storeSecurely(TOKEN_SECURE_KEY, token);
+        String token = System.getProperty("codepilot.mcp.host.http.bearerToken"); //$NON-NLS-1$
+        if (token == null || token.isBlank()) {
+            token = SecureStorageUtil.retrieveSecurely(TOKEN_SECURE_KEY, ""); //$NON-NLS-1$
+            if (token.isBlank()) {
+                token = McpHostConfig.generateToken();
+                SecureStorageUtil.storeSecurely(TOKEN_SECURE_KEY, token);
+            }
         }
-        cfg.setBearerToken(token);
+        cfg.setBearerToken(token.trim());
 
-        applySystemOverrides(cfg);
-        cfg.setAuthMode(McpHostConfig.AuthMode.BEARER_ONLY);
-        cfg.setLlmEnabled(false);
         return cfg;
+    }
+
+    McpHostConfig effectiveConfig(McpHostConfig stored) {
+        McpHostConfig effective = stored.copy();
+        applySystemOverrides(effective);
+        return effective;
     }
 
     private void applySystemOverrides(McpHostConfig cfg) {
@@ -147,12 +160,18 @@ public class McpHostConfigStore {
         prefs.put(VibePreferenceConstants.PREF_MCP_HOST_POLICY_EXPOSED_TOOLS, cfg.getExposedToolsFilter());
         prefs.putInt(VibePreferenceConstants.PREF_MCP_HOST_SESSION_IDLE_TIMEOUT_SECONDS,
             cfg.getSessionIdleTimeoutSeconds());
-        SecureStorageUtil.storeSecurely(TOKEN_SECURE_KEY, cfg.getBearerToken());
+        String override = System.getProperty("codepilot.mcp.host.http.bearerToken"); //$NON-NLS-1$
+        if (override == null || override.isBlank()) {
+            if (!SecureStorageUtil.storeSecurely(TOKEN_SECURE_KEY, cfg.getBearerToken())) {
+                throw new IllegalStateException("Failed to save the MCP host token.");
+            }
+        }
 
         try {
             prefs.flush();
         } catch (Exception e) {
             LOG.error("Failed to save MCP host preferences", e); //$NON-NLS-1$
+            throw new IllegalStateException("Failed to save MCP host preferences.", e);
         }
     }
 }

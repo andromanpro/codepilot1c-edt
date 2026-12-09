@@ -17,5 +17,13 @@ public record ProfilingLineResult(
         double durability,
         double pureDurability,
         String code,
-        String method) {
+        String method,
+        String projectName,
+        String debugTargetType,
+        String serverCallSignal) {
+
+    public ProfilingLineResult(int line, long calls, double pct, double durability, double pureDurability,
+            String code, String method) {
+        this(line, calls, pct, durability, pureDurability, code, method, null, null, null);
+    }
 }

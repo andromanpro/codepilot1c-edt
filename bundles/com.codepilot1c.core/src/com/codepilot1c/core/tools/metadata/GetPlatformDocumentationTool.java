@@ -28,6 +28,7 @@ public class GetPlatformDocumentationTool extends AbstractTool {
               "properties": {
                 "project": {"type": "string", "description": "Имя EDT проекта для разрешения platform reference context"},
                 "type_name": {"type": "string", "description": "Имя или синоним платформенного типа 1С, например Query или DocumentObject; не имя metadata object"},
+                "global_name": {"type": "string", "description": "Точное русское или английское имя глобальной функции или свойства, например ЗаписатьJSON или WriteJSON. Использовать без type_name и contains."},
                 "language": {"type": "string", "enum": ["ru", "en"], "description": "Предпочитаемый язык имен"},
                 "member_filter": {"type": "string", "enum": ["all", "methods", "properties"], "description": "Какие элементы вернуть"},
                 "contains": {"type": "string", "description": "Фильтр по имени метода/свойства (например: ПоказатьВопросПользователю)"},
@@ -50,7 +51,7 @@ public class GetPlatformDocumentationTool extends AbstractTool {
 
     @Override
     public String getDescription() {
-        return "Возвращает встроенную EDT-справку по типам встроенного языка 1С: методы, свойства, параметры и типы возврата. Используй для platform types вроде Query или DocumentObject. Не используй для project metadata; для него есть edt_metadata_details."; //$NON-NLS-1$
+        return "Встроенная справка EDT. Для глобальной функции или свойства передай точное имя в global_name, например ЗаписатьJSON. Для типа и его членов используй type_name и contains. Результат содержит сигнатуры и контексты исполнения. Метаданные проекта читай через edt_metadata_details."; //$NON-NLS-1$
     }
 
     @Override

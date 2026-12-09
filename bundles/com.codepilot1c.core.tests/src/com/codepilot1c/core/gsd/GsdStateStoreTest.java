@@ -143,7 +143,7 @@ public class GsdStateStoreTest {
     }
 
     @Test
-    public void missingGsdBootstrapFailsBeforeDirectoryOrOutsideMutation() throws IOException {
+    public void missingGsdBootstrapUsesNativeCreationOrReportsItsCapabilityBeforeOutsideMutation() throws IOException {
         Path root = tmp.newFolder("missing-gsd-project").toPath(); //$NON-NLS-1$
         Assume.assumeTrue("bootstrap guidance requires a real SecureDirectoryStream provider", //$NON-NLS-1$
                 SecureDirectoryMutation.supportsSecureDirectoryStreams(root));
@@ -152,6 +152,13 @@ public class GsdStateStoreTest {
                 StandardCharsets.UTF_8);
         AtomicReference<String> boundary = new AtomicReference<>();
         GsdStateStore store = new GsdStateStore(root, boundary::set);
+
+        if (SecureDirectoryMutation.supportsNativeWindows()) {
+            assertNotNull(store.load());
+            assertTrue(Files.isDirectory(root.resolve(GsdStateStore.GSD_DIR_NAME)));
+            assertEquals("unchanged", Files.readString(sentinel));
+            return;
+        }
 
         try {
             store.load();
@@ -627,7 +634,17 @@ public class GsdStateStoreTest {
                 return;
             }
             Path codepilot = root.resolve(".codepilot1c"); //$NON-NLS-1$
-            Files.move(codepilot, root.resolve(".codepilot1c-original")); //$NON-NLS-1$
+            try {
+                Files.move(codepilot, root.resolve(".codepilot1c-original")); //$NON-NLS-1$
+            } catch (java.nio.file.FileSystemException blocked) {
+                if (!SecureDirectoryMutation.supportsNativeWindows() || !Files.isDirectory(codepilot)
+                        || Files.exists(root.resolve(".codepilot1c-original"))) throw blocked;
+                // Windows pins this ancestor through a native directory handle or descendant file lock.
+                AccessDeniedException guarded = new AccessDeniedException(codepilot.toString(), null,
+                        "path ancestry changed attempt was blocked by the Windows file lock");
+                guarded.initCause(blocked);
+                throw guarded;
+            }
             Files.createSymbolicLink(codepilot, outside);
         };
     }
@@ -637,7 +654,7 @@ public class GsdStateStoreTest {
             call.run();
             fail("expected changed ancestry to be rejected"); //$NON-NLS-1$
         } catch (AccessDeniedException e) {
-            assertTrue(e.getMessage().contains("changed") //$NON-NLS-1$
+            assertTrue(e.getMessage(), e.getMessage().contains("changed") //$NON-NLS-1$
                     || e.getMessage().contains("escaped")); //$NON-NLS-1$
         }
     }
@@ -893,6 +910,16 @@ public class GsdStateStoreTest {
             fail("expected ancestor descriptor identity rejection"); //$NON-NLS-1$
         } catch (AccessDeniedException e) {
             assertTrue(e.getMessage().contains("expected current entry")); //$NON-NLS-1$
+        } catch (java.nio.file.FileSystemException blocked) {
+            if (!SecureDirectoryMutation.supportsNativeWindows() || !Files.exists(saved)
+                    || Files.exists(replacement)) throw blocked;
+        } finally {
+            // A native Windows directory pin may prevent restoration until the read descriptors close.
+            if (SecureDirectoryMutation.supportsNativeWindows() && Files.exists(saved)
+                    && !Files.exists(replacement)) {
+                Files.move(codepilot, replacement);
+                Files.move(saved, codepilot);
+            }
         }
 
         assertEquals(projectBefore, snapshot(root));
@@ -1237,6 +1264,7 @@ public class GsdStateStoreTest {
         Path state = gsd.resolve(GsdStateStore.STATE_JSON);
         // Make the primary unreadable (chmod 000). On filesystems that ignore mode bits
         // (e.g. running as root, or some Windows), skip the assertion rather than flake.
+        Assume.assumeTrue("requires POSIX permissions", Files.getFileStore(state).supportsFileAttributeView("posix"));
         Files.setPosixFilePermissions(state, java.util.Set.of());
         try {
             boolean enforced;

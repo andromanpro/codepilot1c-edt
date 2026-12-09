@@ -107,11 +107,8 @@ public class DeleteMetadataTool extends AbstractTool {
                 Map<String, Object> validatedPayload = validationService.consumeToken(
                         validationToken,
                         ValidationOperation.DELETE_METADATA,
-                        projectName);
-
-                if (!validatedPayload.equals(normalizedPayload)) {
-                    LOG.warn("[%s] Input payload differs from validated payload, applying validated payload from token", opId); //$NON-NLS-1$
-                }
+                        projectName,
+                        normalizedPayload);
                 String validatedTargetFqn = asRequiredString(validatedPayload, "target_fqn"); //$NON-NLS-1$
                 boolean validatedRecursive = asBoolean(validatedPayload.get("recursive")); //$NON-NLS-1$
                 boolean validatedForce = asBoolean(validatedPayload.get("force")); //$NON-NLS-1$

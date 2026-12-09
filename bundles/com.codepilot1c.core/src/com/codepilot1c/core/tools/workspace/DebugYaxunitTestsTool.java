@@ -176,7 +176,11 @@ public class DebugYaxunitTestsTool extends AbstractTool {
                 processBuilder.redirectErrorStream(true);
                 processBuilder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile));
 
-                Process process = processStarter.start(processBuilder);
+                Process process;
+                try (var baseLease = com.codepilot1c.core.edt.infobase.InfobaseWorkflow.useInfobase(
+                        projectName, context.infobase())) {
+                    process = processStarter.start(processBuilder);
+                }
                 Thread.sleep(1000L);
 
                 JsonObject result = basePayload(opId, "debug_started", projectName, workspaceRoot, runDir, //$NON-NLS-1$

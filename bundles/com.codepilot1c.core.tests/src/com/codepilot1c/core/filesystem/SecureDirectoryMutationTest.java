@@ -166,8 +166,8 @@ public class SecureDirectoryMutationTest {
         }
 
         assertSnapshotsEqual(outsideBefore, snapshot(fixture.outside));
-        assertEquals("old", Files.readString(fixture.originalGuarded().resolve("state.json"))); //$NON-NLS-1$ //$NON-NLS-2$
-        assertNoTemp(fixture.originalGuarded());
+        assertEquals("old", Files.readString(fixture.retainedOriginalGuarded().resolve("state.json"))); //$NON-NLS-1$ //$NON-NLS-2$
+        assertNoTemp(fixture.retainedOriginalGuarded());
     }
 
     @Test
@@ -193,7 +193,7 @@ public class SecureDirectoryMutationTest {
         }
 
         assertSnapshotsEqual(outsideBefore, snapshot(fixture.outside));
-        assertNoTemp(fixture.originalGuarded());
+        assertNoTemp(fixture.retainedOriginalGuarded());
     }
 
     @Test
@@ -283,6 +283,7 @@ public class SecureDirectoryMutationTest {
         private final Path root;
         private final Path guarded;
         private final Path outside;
+        private boolean nativeRenameBlocked;
 
         private Fixture(Path root, Path guarded, Path outside) {
             this.root = root;
@@ -294,12 +295,23 @@ public class SecureDirectoryMutationTest {
             if (Files.isSymbolicLink(guarded)) {
                 return;
             }
-            Files.move(guarded, originalGuarded());
+            try {
+                Files.move(guarded, originalGuarded());
+            } catch (java.nio.file.FileSystemException blocked) {
+                if (!SecureDirectoryMutation.supportsNativeWindows() || !Files.isDirectory(guarded)
+                        || Files.exists(originalGuarded())) throw blocked;
+                nativeRenameBlocked = true;
+                throw blocked;
+            }
             Files.createSymbolicLink(guarded, outside);
         }
 
         private Path originalGuarded() {
             return root.resolve("guarded-original"); //$NON-NLS-1$
+        }
+
+        private Path retainedOriginalGuarded() {
+            return nativeRenameBlocked ? guarded : originalGuarded();
         }
     }
 }

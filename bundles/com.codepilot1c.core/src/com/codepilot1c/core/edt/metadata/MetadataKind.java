@@ -23,6 +23,7 @@ public enum MetadataKind {
     LANGUAGE("Language", "Язык"),
     STYLE("Style", "Стиль"),
     STYLE_ITEM("StyleItem", "ЭлементСтиля"),
+    PALETTE_COLOR("PaletteColor", "ЦветПалитры"),
     SESSION_PARAMETER("SessionParameter", "ПараметрСеанса"),
     SETTINGS_STORAGE("SettingsStorage", "ХранилищеНастроек"),
     XDTO_PACKAGE("XDTOPackage", "XDTOПакет"),
@@ -96,6 +97,7 @@ public enum MetadataKind {
             case "language", "languages", "язык", "языки" -> LANGUAGE; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
             case "style", "styles", "стиль", "стили" -> STYLE; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
             case "styleitem", "styleitems", "элементстиля", "элементыстиля" -> STYLE_ITEM; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
+            case "palettecolor", "palettecolors", "цветпалитры", "цветапалитры" -> PALETTE_COLOR; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
             case "sessionparameter", "sessionparameters", "параметрсеанса", "параметрысеанса" -> SESSION_PARAMETER; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
             case "settingsstorage", "settingsstorages", "хранилищенастроек", "хранилищанастроек" -> SETTINGS_STORAGE; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
             case "xdtopackage", "xdtopackages", "xdtoпакет", "xdtoпакеты" -> XDTO_PACKAGE; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$

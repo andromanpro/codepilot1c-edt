@@ -38,10 +38,10 @@ public record DcsListNodesRequest(
                 && !"dataset".equals(kind) //$NON-NLS-1$
                 && !"parameter".equals(kind) //$NON-NLS-1$
                 && !"calculated".equals(kind) //$NON-NLS-1$
-                && !"variant".equals(kind)) { //$NON-NLS-1$
+                && !"variant".equals(kind) && !"layout".equals(kind)) { //$NON-NLS-1$
             throw new MetadataOperationException(
                     MetadataOperationCode.KNOWLEDGE_REQUIRED,
-                    "node_kind must be one of: all|dataset|parameter|calculated|variant",
+                    "node_kind must be one of: all|dataset|parameter|calculated|variant|layout",
                     false); //$NON-NLS-1$
         }
         if (limit != null && (limit.intValue() <= 0 || limit.intValue() > MAX_LIMIT)) {

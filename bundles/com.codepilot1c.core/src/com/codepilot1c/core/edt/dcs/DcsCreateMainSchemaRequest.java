@@ -10,8 +10,13 @@ public record DcsCreateMainSchemaRequest(
         String projectName,
         String ownerFqn,
         String templateName,
-        Boolean forceReplace
+        Boolean forceReplace,
+        String expectedRevision
 ) {
+
+    public DcsCreateMainSchemaRequest(String projectName, String ownerFqn, String templateName, Boolean forceReplace) {
+        this(projectName, ownerFqn, templateName, forceReplace, null);
+    }
 
     public void validate() {
         if (projectName == null || projectName.isBlank()) {
@@ -25,6 +30,11 @@ public record DcsCreateMainSchemaRequest(
                     MetadataOperationCode.KNOWLEDGE_REQUIRED,
                     "owner_fqn is required",
                     false); //$NON-NLS-1$
+        }
+        if (DcsRevision.parse(expectedRevision) != null
+                && (!shouldForceReplace() || templateName == null || templateName.isBlank())) {
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                    "Guarded create_schema requires force_replace=true and the template_name from get_summary", false);
         }
     }
 

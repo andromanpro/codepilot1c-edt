@@ -46,14 +46,18 @@ public class OpenAiProviderConcurrentStreamTest {
         List<LlmStreamChunk> secondChunks = new CopyOnWriteArrayList<>();
         CountDownLatch fragmentedSessionsReady = new CountDownLatch(2);
 
-        CompletableFuture<Void> first = CompletableFuture.runAsync(() -> feed(
-                provider, firstState, firstChunks, fragmentedSessionsReady,
-                "call-a", "tool_a", "alpha", "1")); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
-        CompletableFuture<Void> second = CompletableFuture.runAsync(() -> feed(
-                provider, secondState, secondChunks, fragmentedSessionsReady,
-                "call-b", "tool_b", "beta", "2")); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
-
-        CompletableFuture.allOf(first, second).join();
+        ExecutorService parsers = Executors.newFixedThreadPool(2);
+        try {
+            CompletableFuture<Void> first = CompletableFuture.runAsync(() -> feed(
+                    provider, firstState, firstChunks, fragmentedSessionsReady,
+                    "call-a", "tool_a", "alpha", "1"), parsers); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
+            CompletableFuture<Void> second = CompletableFuture.runAsync(() -> feed(
+                    provider, secondState, secondChunks, fragmentedSessionsReady,
+                    "call-b", "tool_b", "beta", "2"), parsers); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
+            CompletableFuture.allOf(first, second).join();
+        } finally {
+            parsers.shutdownNow();
+        }
 
         assertToolCall(firstChunks, "call-a", "tool_a", "{\"alpha\":1}"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
         assertToolCall(secondChunks, "call-b", "tool_b", "{\"beta\":2}"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$

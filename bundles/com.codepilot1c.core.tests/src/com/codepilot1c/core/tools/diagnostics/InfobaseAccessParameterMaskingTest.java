@@ -10,6 +10,14 @@ import org.junit.Test;
 public class InfobaseAccessParameterMaskingTest {
 
     @Test
+    public void masksRawConnectionStringsOnlyWhenTheyContainCredentials() {
+        assertEquals("<redacted>", InfobaseAccessParameterMasking.maskConnectionString("File=test;Pwd=secret;"));
+        assertEquals("<redacted>", InfobaseAccessParameterMasking.maskConnectionString("File=test;PASSWORD = secret;"));
+        assertEquals("File=test;", InfobaseAccessParameterMasking.maskConnectionString("File=test;"));
+        assertNull(InfobaseAccessParameterMasking.maskConnectionString(null));
+    }
+
+    @Test
     public void masksSeparatedPassword() {
         assertEquals("/L ru /P <redacted>", InfobaseAccessParameterMasking.mask("/L ru /P s3cret")); //$NON-NLS-1$ //$NON-NLS-2$
     }

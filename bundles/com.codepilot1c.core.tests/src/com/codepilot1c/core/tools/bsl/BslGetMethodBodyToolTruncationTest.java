@@ -13,11 +13,13 @@ import static org.junit.Assert.assertTrue;
 
 import com.codepilot1c.core.edt.lang.BslMethodBodyRequest;
 import com.codepilot1c.core.edt.lang.BslMethodBodyResult;
+import com.codepilot1c.core.edt.lang.BslMethodBodiesResult;
 import com.codepilot1c.core.edt.lang.BslSemanticService;
 import com.codepilot1c.core.tools.ToolResult;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.Map;
+import java.util.List;
 import org.junit.Test;
 
 /**
@@ -27,6 +29,135 @@ import org.junit.Test;
 public class BslGetMethodBodyToolTruncationTest {
 
     private static final int CAP = 40000;
+
+    @Test
+    public void thirtyOneSmallMethodsLeaveTheirUnusedBudgetToTheLargeMethod() {
+        BslSemanticService service = new BslSemanticService() {
+            @Override public BslMethodBodiesResult getMethodBodies(List<BslMethodBodyRequest> requests) {
+                return new BslMethodBodiesResult("DemoConfiguration", "Module.bsl", requests.stream().map(request ->
+                        new BslMethodBodiesResult.Entry(request.getName(), new BslMethodBodyResult(
+                                "DemoConfiguration", "Module.bsl", request.getName(), "procedure", 1, 2,
+                                request.getName().equals("Large") ? repeat('L', CAP * 2) : "short body"), null)).toList());
+            }
+        };
+        List<String> names = new java.util.ArrayList<>();
+        for (int index = 0; index < 31; index++) names.add("Small" + index);
+        names.add("Large");
+        ToolResult result = new BslGetMethodBodyTool(service).execute(Map.of("projectName", "DemoConfiguration",
+                "filePath", "Module.bsl", "names", names)).join();
+        assertTrue(result.getErrorMessage(), result.isSuccess());
+        var methods = JsonParser.parseString(result.getContent()).getAsJsonObject().getAsJsonArray("methods");
+        int returned = 0;
+        for (int index = 0; index < 31; index++) {
+            JsonObject body = methods.get(index).getAsJsonObject().getAsJsonObject("result");
+            assertFalse(body.has("truncated"));
+            assertEquals("short body", body.get("text").getAsString());
+            returned += body.get("text").getAsString().length();
+        }
+        JsonObject large = methods.get(31).getAsJsonObject().getAsJsonObject("result");
+        assertEquals((CAP - 31 * 10) * 5 / 8, large.get("body_excerpt_head").getAsInt());
+        assertTrue(returned + large.get("text").getAsString().length() <= CAP);
+    }
+
+    @Test
+    public void pageBoundaryPreservesSupplementaryUnicodeCharacters() {
+        String original = repeat('x', CAP - 1) + "😀" + "tail";
+        var service = new FakeService(new BslMethodBodyResult("DemoConfiguration", "Module.bsl", "First",
+                "procedure", 1, 2, original));
+        var tool = new BslGetMethodBodyTool(service);
+        var first = JsonParser.parseString(tool.execute(Map.of("projectName", "DemoConfiguration", "filePath", "Module.bsl",
+                "name", "First", "body_offset", 0)).join().getContent()).getAsJsonObject();
+        assertEquals(CAP - 1, first.get("next_offset").getAsInt());
+        @SuppressWarnings("unchecked") Map<String,Object> next = new com.google.gson.Gson().fromJson(
+                first.getAsJsonObject("next_read").getAsJsonObject("arguments"), Map.class);
+        var last = JsonParser.parseString(tool.execute(next).join().getContent()).getAsJsonObject();
+        assertEquals(original, first.get("text").getAsString() + last.get("text").getAsString());
+        assertFalse(last.get("has_more").getAsBoolean());
+    }
+
+    @Test
+    public void missingMethodsDoNotConsumeTheBodyBudgetAndTruncationIncludesAContinuation() {
+        FakeService service = new FakeService(new BslMethodBodyResult("DemoConfiguration", "Module.bsl",
+                "First", "procedure", 1, 2000, repeat('b', CAP * 2)));
+        ToolResult result = new BslGetMethodBodyTool(service).execute(Map.of("projectName", "DemoConfiguration",
+                "filePath", "Module.bsl", "names", List.of("First", "Missing"))).join();
+        assertTrue(result.isSuccess());
+        JsonObject body = JsonParser.parseString(result.getContent()).getAsJsonObject()
+                .getAsJsonArray("methods").get(0).getAsJsonObject().getAsJsonObject("result");
+        assertEquals(CAP * 5 / 8, body.get("body_excerpt_head").getAsInt());
+        assertTrue(body.has("next_read"));
+        assertEquals("First", body.getAsJsonObject("next_read").getAsJsonObject("arguments").get("name").getAsString());
+    }
+
+    @Test
+    public void explicitPagesReconstructTheWholeMethodAndRejectAChangedBody() {
+        String text = repeat('a', CAP) + repeat('b', CAP) + repeat('c', 17);
+        FakeService service = new FakeService(new BslMethodBodyResult("DemoConfiguration", "Module.bsl",
+                "First", "procedure", 1, 2000, text));
+        BslGetMethodBodyTool tool = new BslGetMethodBodyTool(service);
+        Map<String, Object> args = new java.util.LinkedHashMap<>(Map.of("projectName", "DemoConfiguration",
+                "filePath", "Module.bsl", "name", "First", "body_offset", 0));
+        StringBuilder reconstructed = new StringBuilder();
+        while (true) {
+            ToolResult result = tool.execute(args).join();
+            assertTrue(result.getErrorMessage(), result.isSuccess());
+            JsonObject page = JsonParser.parseString(result.getContent()).getAsJsonObject();
+            reconstructed.append(page.get("text").getAsString());
+            assertTrue(page.has("has_more"));
+            if (!page.get("has_more").getAsBoolean()) break;
+            args.put("body_offset", page.get("next_offset").getAsInt());
+            args.put("expected_body_sha256", page.get("body_sha256").getAsString());
+        }
+        assertEquals(text, reconstructed.toString());
+        args.put("expected_body_sha256", "0".repeat(64));
+        ToolResult changed = tool.execute(args).join();
+        assertFalse(changed.isSuccess());
+        assertTrue(changed.getErrorMessage().contains("SOURCE_CHANGED"));
+    }
+
+    @Test
+    public void batchNamesHaveAnExplicitSchemaAndCannotBeCombinedWithSingleName() {
+        BslGetMethodBodyTool tool = new BslGetMethodBodyTool(new FakeService(null));
+        JsonObject schema = JsonParser.parseString(tool.getParameterSchema()).getAsJsonObject();
+        assertTrue(schema.getAsJsonObject("properties").has("names"));
+        ToolResult result = tool.execute(Map.of("projectName", "DemoConfiguration",
+                "filePath", "CommonModules/Orders/Module.bsl", "name", "Single",
+                "names", List.of("First", "Second"))).join();
+        assertFalse(result.isSuccess());
+        assertEquals("INVALID_ARGUMENT", JsonParser.parseString(result.getErrorMessage())
+                .getAsJsonObject().get("error").getAsString());
+    }
+
+    @Test
+    public void batchRejectsAnEmptyOrMalformedNameList() {
+        BslGetMethodBodyTool tool = new BslGetMethodBodyTool(new FakeService(null));
+        for (Object names : List.of(List.of(), List.of(""), List.of(1), "First", java.util.Collections.nCopies(33, "First"))) {
+            ToolResult result = tool.execute(Map.of("projectName", "DemoConfiguration",
+                    "filePath", "CommonModules/Orders/Module.bsl", "names", names)).join();
+            assertFalse(result.isSuccess());
+            assertEquals("INVALID_ARGUMENT", JsonParser.parseString(result.getErrorMessage())
+                    .getAsJsonObject().get("error").getAsString());
+        }
+    }
+
+    @Test
+    public void batchUsesOneServiceCallAndRetainsMissingNamesAndTruncation() {
+        FakeService service = new FakeService(new BslMethodBodyResult("DemoConfiguration", "Module.bsl",
+                "First", "procedure", 1, 2000, repeat('b', CAP * 2)));
+        ToolResult result = new BslGetMethodBodyTool(service).execute(Map.of("projectName", "DemoConfiguration",
+                "filePath", "Module.bsl", "names", List.of("First", "Missing"))).join();
+        assertTrue(result.getContent(), result.isSuccess());
+        assertEquals(1, service.batchCalls);
+        assertEquals(0, service.singleCalls);
+        var methods = JsonParser.parseString(result.getContent()).getAsJsonObject().getAsJsonArray("methods");
+        assertEquals(2, methods.size());
+        JsonObject body = methods.get(0).getAsJsonObject().getAsJsonObject("result");
+        assertTrue(body.get("truncated").getAsBoolean());
+        assertTrue(body.get("text").getAsString().length() <= CAP);
+        JsonObject missing = methods.get(1).getAsJsonObject();
+        assertEquals("Missing", missing.get("name").getAsString());
+        assertEquals("METHOD_NOT_FOUND", missing.getAsJsonObject("error").get("code").getAsString());
+    }
 
     @Test
     public void oversizedBodyIsTruncatedAndJsonStillParses() {
@@ -110,6 +241,8 @@ public class BslGetMethodBodyToolTruncationTest {
 
     private static final class FakeService extends BslSemanticService {
         private final BslMethodBodyResult result;
+        private int singleCalls;
+        private int batchCalls;
 
         FakeService(BslMethodBodyResult result) {
             this.result = result;
@@ -117,7 +250,17 @@ public class BslGetMethodBodyToolTruncationTest {
 
         @Override
         public BslMethodBodyResult getMethodBody(BslMethodBodyRequest request) {
+            singleCalls++;
             return result;
+        }
+
+        @Override
+        public BslMethodBodiesResult getMethodBodies(List<BslMethodBodyRequest> requests) {
+            batchCalls++;
+            return new BslMethodBodiesResult("DemoConfiguration", "Module.bsl", List.of(
+                    new BslMethodBodiesResult.Entry("First", result, null),
+                    new BslMethodBodiesResult.Entry("Missing", null, new BslMethodBodiesResult.LookupError(
+                            "METHOD_NOT_FOUND", "Method not found: Missing", false, List.of()))));
         }
     }
 }

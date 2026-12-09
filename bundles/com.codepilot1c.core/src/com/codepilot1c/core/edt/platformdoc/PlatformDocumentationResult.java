@@ -22,7 +22,10 @@ public record PlatformDocumentationResult(
         boolean hasMoreProperties,
         List<TypeCandidate> candidates,
         List<MethodDoc> methods,
-        List<PropertyDoc> properties
+        List<PropertyDoc> properties,
+        String globalName,
+        String platformVersion,
+        String source
 ) {
     public record TypeCandidate(
             String name,
@@ -37,7 +40,8 @@ public record PlatformDocumentationResult(
             boolean hasReturnValue,
             List<String> returnTypes,
             List<ParamSetDoc> paramSets,
-            Map<String, Object> help
+            Map<String, Object> help,
+            List<String> environments
     ) {
     }
 
@@ -63,7 +67,8 @@ public record PlatformDocumentationResult(
             boolean readable,
             boolean writable,
             List<String> types,
-            Map<String, Object> help
+            Map<String, Object> help,
+            List<String> environments
     ) {
     }
 }

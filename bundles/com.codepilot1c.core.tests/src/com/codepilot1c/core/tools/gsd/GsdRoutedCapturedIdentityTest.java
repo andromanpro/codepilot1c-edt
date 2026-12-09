@@ -39,9 +39,9 @@ import sun.misc.Unsafe;
 public class GsdRoutedCapturedIdentityTest {
 
     private static final Path ARTEL_CAPTURED =
-            Path.of("/Users/alex/repo/artel/exten_artel/ДО.Артель"); //$NON-NLS-1$
+            Path.of("/workspace/fixtures/artel/exten_artel/ДО.Артель").toAbsolutePath().normalize(); //$NON-NLS-1$
     private static final Path ARTEL_REPOSITORY_PARENT =
-            Path.of("/Users/alex/repo/artel/exten_artel"); //$NON-NLS-1$
+            Path.of("/workspace/fixtures/artel/exten_artel").toAbsolutePath().normalize(); //$NON-NLS-1$
 
     private static final List<String> GSD_TOOL_NAMES = List.of(
             "gsd_get_state", //$NON-NLS-1$
@@ -205,7 +205,18 @@ public class GsdRoutedCapturedIdentityTest {
 
     private static RouteHarness harness(ITool tool) throws Exception {
         ToolRegistry registry = isolatedRegistry(Map.of(tool.getName(), tool));
-        return new RouteHarness(registry, new ToolExecutionService(registry), tool.getName());
+        return new RouteHarness(registry, protocolExecutionService(registry), tool.getName());
+    }
+
+    /** Pure identity protocol fixtures invoke RecordingTool/IdentityProbeTool and perform no state I/O. */
+    private static ToolExecutionService protocolExecutionService(ToolRegistry registry) throws Exception {
+        var constructor = ToolExecutionService.class.getDeclaredConstructor(
+                ToolRegistry.class, java.util.function.Supplier.class);
+        constructor.setAccessible(true);
+        java.util.function.Supplier<GsdFeatureGate.Availability> availability = () ->
+                GsdFeatureGate.getInstance().isEnabled()
+                        ? GsdFeatureGate.Availability.AVAILABLE : GsdFeatureGate.Availability.DISABLED;
+        return constructor.newInstance(registry, availability);
     }
 
     private static CompletableFuture<ToolResult> executeCurrent(

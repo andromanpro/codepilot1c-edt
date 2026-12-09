@@ -48,12 +48,12 @@ public class MutateFormModelTool extends AbstractTool {
                     "properties": {
                       "op": {
                         "type": "string",
-                        "enum": ["set_form_props", "add_group", "add_field", "add_table", "add_command", "add_button", "set_item", "remove_item", "move_item", "add_event_handler", "set_event_handler", "remove_event_handler"],
+                        "enum": ["set_form_props", "add_group", "add_field", "add_table", "add_command", "set_command", "add_button", "set_item", "remove_item", "move_item", "add_event_handler", "set_event_handler", "remove_event_handler", "add_handler", "set_handler"],
                         "description": "Visual form operation. add_field creates a simple UI field; add_table creates a Table item and, with data_path to a ValueTable/ValueTree/tabular attribute, auto-generates its columns. Neither creates the form attribute — create attributes with apply_form_recipe first."
                       },
                       "data_path": {
                         "type": "string",
-                        "description": "For add_field/add_table/set_item, data_path must reference an existing form attribute. For add_table point it at a ValueTable/ValueTree/tabular attribute to auto-generate columns. Use inspect_form_layout to confirm names."
+                        "description": "For add_field/add_table/set_item, data_path must reference an existing form attribute. For add_table point it at a ValueTable/ValueTree/tabular attribute to auto-generate columns. Use inspect_form_layout to confirm names. In an input field set, choiceParameters replaces entries {name,value} (typed values) and choiceParameterLinks replaces entries {name,dataPath,changeMode}. Use Clear or DontChange and a path in the live form. An empty list clears the property. In set_item or add_field, pass a color property such as textColor as {paletteColor: 'PaletteColor.Name'}. Use {paletteColor: null} to clear it. inspect_form_layout with include_properties returns palette references."
                       },
                       "type": {
                         "type": "string",
@@ -61,11 +61,15 @@ public class MutateFormModelTool extends AbstractTool {
                       },
                       "set": {
                         "type": "object",
-                        "description": "Properties for the existing form, item, or attribute patch. type here changes visual widget type unless patching form attributes."
+                        "description": "Properties for the existing form, item, or command. With set_form_props, conditionalAppearance is a native ConditionalAppearance.dcssca XML string that replaces the local rule set, or null to clear the local rules. Read the XML with inspect_form_layout(include_conditional_appearance=true). To set an absolute font on an item with a font property, use font: {faceName: 'Courier New', height: 18, bold: true, italic: true}. Height is in points. Optional styles include underline and strikeout. Optional scale is a positive integer percentage (default 100). Use font: null to restore the inherited or default font. Set toolTip to a language map such as {ru: 'Text'}. Use toolTip: null on an inherited item to restore the tooltip from the base form. inspect_form_layout with include_properties returns absolute fonts and localized tooltips. For set_command, set.action names an existing BSL procedure in the form module. The operation changes the binding without writing a BSL stub."
                       },
                       "name": {
                         "type": "string",
-                        "description": "Name of the new item for add_field/add_table/add_group/add_command/add_button."
+                        "description": "New item name for add_field/add_table/add_group/add_command/add_button. With set_command, selects the existing command. With add_handler or set_handler, names an existing form BSL procedure to bind without generating a stub."
+                      },
+                      "command_id": {
+                        "type": "integer",
+                        "description": "Id of an existing form command from inspect_form_layout. Use with set_command as an alternative to its name."
                       },
                       "parent_item_id": {
                         "type": "integer",
@@ -81,7 +85,7 @@ public class MutateFormModelTool extends AbstractTool {
                       },
                       "event": {
                         "type": "string",
-                        "description": "Event name (EN or RU) for add_event_handler/set_event_handler/remove_event_handler; validated at runtime against the item's allowed events."
+                        "description": "Event name (EN or RU), validated against the target's allowed events. add_handler and set_handler bind form-level events to existing BSL procedures."
                       },
                       "handler_name": {
                         "type": "string",

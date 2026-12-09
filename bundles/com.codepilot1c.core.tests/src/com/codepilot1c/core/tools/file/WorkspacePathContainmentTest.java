@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -89,24 +90,35 @@ public class WorkspacePathContainmentTest {
         Path outsideTarget = Files.writeString(
                 Files.createDirectories(outside.resolve("release-notes")).resolve("v1.md"), //$NON-NLS-1$ //$NON-NLS-2$
                 "outside", StandardCharsets.UTF_8); //$NON-NLS-1$
+        AtomicReference<FileSystemException> blockedRename = new AtomicReference<>();
 
         try {
             WorkspacePathContainment.writeContained(
                     workspace, project, target, "inside".getBytes(StandardCharsets.UTF_8), //$NON-NLS-1$
                     operation -> {
                         if ("ship-artifact".equals(operation)) { //$NON-NLS-1$
-                            Files.move(project.resolve("docs"), //$NON-NLS-1$
-                                    project.resolve("docs-original")); //$NON-NLS-1$
+                            try {
+                                Files.move(project.resolve("docs"), //$NON-NLS-1$
+                                        project.resolve("docs-original")); //$NON-NLS-1$
+                            } catch (FileSystemException denied) {
+                                blockedRename.set(denied);
+                                throw denied;
+                            }
                             Files.createSymbolicLink(project.resolve("docs"), outside); //$NON-NLS-1$
                         }
                     });
             throw new AssertionError("expected changed ancestry rejection"); //$NON-NLS-1$
         } catch (IOException expected) {
-            assertTrue(expected.getMessage().contains("changed") //$NON-NLS-1$
-                    || expected.getMessage().contains("escaped")); //$NON-NLS-1$
+            if (SecureDirectoryMutation.supportsNativeWindows() && expected == blockedRename.get()) {
+                assertTrue("The protected directory remains at its original path", Files.isDirectory(parent));
+            } else {
+                assertTrue(expected.toString(), expected.getMessage().contains("changed") //$NON-NLS-1$
+                        || expected.getMessage().contains("escaped")); //$NON-NLS-1$
+            }
         }
 
         assertEquals("outside", Files.readString(outsideTarget)); //$NON-NLS-1$
+        assertFalse(Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS));
         assertFalse(Files.exists(
                 project.resolve("docs-original/release-notes/v1.md"))); //$NON-NLS-1$
     }

@@ -30,7 +30,10 @@ public class ResolveWebClientUrlTool extends AbstractTool {
             {
               "type": "object",
               "properties": {
-                "projectName": {"type": "string", "description": "EDT project whose standalone-server infobase web client URL is needed. Optional: if omitted, the active editor project (or the single open project) is used."}
+                "projectName": {"type": "string", "description": "EDT project. Required for an exact base_uuid. Otherwise defaults to the active editor project or the single open project."},
+                "application_id": {"type": "string", "minLength": 1, "description": "Select an exact standalone application. Requires base_uuid and projectName."},
+                "base_uuid": {"type": "string", "format": "uuid", "description": "Resolve and verify the exact assigned base. Defaults to the project's current standalone application when application_id is omitted."},
+                "expected_binding": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Previously returned binding for the exact base and publication. Requires base_uuid and projectName."}
               },
               "required": [],
               "additionalProperties": false
@@ -73,7 +76,17 @@ public class ResolveWebClientUrlTool extends AbstractTool {
                             true);
                 }
 
-                WebClientInfo info = runtimeService.resolveWebClientInfo(projectName);
+                String applicationId = params.optString("application_id", null);
+                String baseUuid = params.optString("base_uuid", null);
+                String expectedBinding = params.optString("expected_binding", null);
+                if (baseUuid == null && (applicationId != null || expectedBinding != null)
+                        || baseUuid != null && params.optString("projectName", "").isBlank()) {
+                    return ObservabilityToolSupport.failure(opId, TOOL_NAME, "WEB_BINDING_ARGUMENTS_REQUIRED",
+                            "Exact web publication resolution requires projectName and base_uuid.", false);
+                }
+                var bound = baseUuid == null ? null
+                        : runtimeService.resolveBoundWebClient(projectName, applicationId, baseUuid, expectedBinding);
+                WebClientInfo info = bound == null ? runtimeService.resolveWebClientInfo(projectName) : bound.info();
                 if (!info.available()) {
                     return ObservabilityToolSupport.failure(opId, TOOL_NAME, "WEB_CLIENT_UNAVAILABLE", //$NON-NLS-1$
                             info.message(), true);
@@ -87,6 +100,11 @@ public class ResolveWebClientUrlTool extends AbstractTool {
                 data.addProperty("server_name", info.serverName()); //$NON-NLS-1$
                 data.addProperty("server_state", info.serverState()); //$NON-NLS-1$
                 data.addProperty("server_running", info.serverRunning()); //$NON-NLS-1$
+                if (bound != null) {
+                    data.addProperty("application_id", bound.applicationId());
+                    data.addProperty("base_uuid", bound.baseUuid());
+                    data.addProperty("binding", bound.binding());
+                }
 
                 applyMultimodalGuard(data);
                 data.addProperty("usage_hint", usageHint(info)); //$NON-NLS-1$

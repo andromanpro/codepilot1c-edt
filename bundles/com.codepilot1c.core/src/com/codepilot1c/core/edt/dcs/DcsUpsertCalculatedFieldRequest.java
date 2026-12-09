@@ -11,10 +11,18 @@ public record DcsUpsertCalculatedFieldRequest(
         String ownerFqn,
         String dataPath,
         String expression,
-        String presentationExpression
+        String presentationExpression,
+        String expectedRevision
 ) {
 
+    public DcsUpsertCalculatedFieldRequest(String projectName, String ownerFqn, String dataPath,
+            String expression, String presentationExpression) {
+        this(projectName, ownerFqn, dataPath, expression,
+                presentationExpression, null);
+    }
+
     public void validate() {
+        DcsRevision.parse(expectedRevision);
         if (projectName == null || projectName.isBlank()) {
             throw new MetadataOperationException(
                     MetadataOperationCode.KNOWLEDGE_REQUIRED,

@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import com.codepilot1c.core.gsd.GsdFeatureGate;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
@@ -69,11 +70,11 @@ public class AgentProfileRegistryTest {
     }
 
     @Test
-    public void exploreProfileToolCountWithinOptimalRange() {
+    public void exploreProfileToolCountWithinDeclaredSurfaceBudget() {
         AgentProfile explore = new ExploreAgentProfile();
         int toolCount = explore.getAllowedTools().size();
-        assertTrue("Explore profile should have <= 36 tools for optimal LLM accuracy, has " + toolCount, //$NON-NLS-1$
-                toolCount <= 36);
+        assertTrue("Explore profile exceeds its declared tool budget, has " + toolCount, //$NON-NLS-1$
+                toolCount <= 43);
     }
 
     @Test
@@ -131,10 +132,11 @@ public class AgentProfileRegistryTest {
     public void domainProfilesWithinOptimalToolRange() {
         assertToolCount(new OrchestratorProfile(), 10);
         assertToolCount(new InitAgentProfile(), 8);
-        assertToolCount(new CodeBuildProfile(), 35);
-        assertToolCount(new MetadataBuildProfile(), 40);
+        // Existing capabilities plus the role-specific native EDT tools.
+        assertToolCount(new CodeBuildProfile(), 43);
+        assertToolCount(new MetadataBuildProfile(), 60);
         // QA intentionally includes EDT debug/profiling tools for YAxUnit workflows.
-        assertToolCount(new QABuildProfile(), 35);
+        assertToolCount(new QABuildProfile(), 62);
         assertToolCount(new DCSBuildProfile(), 22);
         assertToolCount(new ExtensionBuildProfile(), 27);
         assertToolCount(new RecoveryProfile(), 18);
@@ -490,7 +492,12 @@ public class AgentProfileRegistryTest {
         assertNotNull("gsd-verify profile", registry.getProfile("gsd-verify").orElse(null)); //$NON-NLS-1$ //$NON-NLS-2$
         assertNotNull("gsd-ship profile", registry.getProfile("gsd-ship").orElse(null)); //$NON-NLS-1$ //$NON-NLS-2$
 
-        assertEquals("Registry should have 16 profiles", 16, registry.getAllProfiles().size()); //$NON-NLS-1$
+        boolean gsdAvailable = GsdFeatureGate.getInstance().availability()
+                == GsdFeatureGate.Availability.AVAILABLE;
+        assertEquals("Registry should expose the profiles available on this platform", //$NON-NLS-1$
+                gsdAvailable ? 16 : 11, registry.getAllProfiles().size());
+        assertEquals(gsdAvailable, registry.getAllProfiles().stream()
+                .anyMatch(profile -> GsdFeatureGate.isGsdProfile(profile.getId())));
     }
 
     @Test

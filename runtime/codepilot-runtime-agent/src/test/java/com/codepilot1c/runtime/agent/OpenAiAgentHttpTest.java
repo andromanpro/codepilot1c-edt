@@ -6,6 +6,7 @@ package com.codepilot1c.runtime.agent;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -33,6 +34,87 @@ import com.sun.net.httpserver.HttpServer;
 
 /** Executable provider-to-agent vertical slice against a local HTTP server. */
 public class OpenAiAgentHttpTest {
+
+    @Test
+    public void observedAccountingPreservesTheOriginalMalformedResponseCause() throws Exception {
+        HttpServer server = server(exchange -> respond(exchange, 200, "{"));
+        try {
+            AtomicReference<CompletionAccounting> reported = new AtomicReference<>();
+            var model = new OpenAiCompatibleAgentModel(new RuntimeProviderFactory().create(configuration(server, null)));
+            var request = new AgentModel.Request(List.of(new AgentMessage.Text(AgentMessage.Role.USER, "request")), List.of());
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class, () -> model.completeObserved(
+                    request, new CancellationSource(), reported::set).toCompletableFuture().get(2, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof AgentModelException);
+            assertTrue(failure.getCause().getCause() instanceof com.google.gson.JsonParseException);
+            assertTrue(reported.get().invalidUsage());
+            assertTrue(reported.get().invalidCost());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void observedCompletionReportsOptionalAccountingWithoutChangingAssistantMessages() throws Exception {
+        HttpServer server = server(exchange -> respond(exchange, 200, """
+                {"id":"gen-accounting","model":"resolved-model","usage":{
+                  "prompt_tokens":7,"completion_tokens":2,"total_tokens":9,"cost":0.000031},
+                 "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}
+                """));
+        try {
+            AtomicReference<CompletionAccounting> reported = new AtomicReference<>();
+            var model = new OpenAiCompatibleAgentModel(new RuntimeProviderFactory().create(configuration(server, null)));
+            var request = new AgentModel.Request(List.of(new AgentMessage.Text(AgentMessage.Role.USER, "request")), List.of());
+            var response = model.completeObserved(request, new CancellationSource(), reported::set)
+                    .toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertEquals(AgentMessage.Assistant.text("done"), response);
+            assertEquals("gen-accounting", reported.get().generationId());
+            assertEquals("resolved-model", reported.get().model());
+            assertEquals("stop", reported.get().finishReason());
+            assertEquals(9, reported.get().usage().orElseThrow().totalTokens());
+            assertEquals(0, new java.math.BigDecimal("0.000031").compareTo(reported.get().reportedCost().orElseThrow()));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void malformedOptionalAccountingDoesNotCorruptTheAssistantContract() throws Exception {
+        List<String> usages = List.of(
+                "{\"prompt_tokens\":\"7\",\"completion_tokens\":2,\"total_tokens\":9,\"cost\":-1}",
+                "{\"prompt_tokens\":7.5,\"completion_tokens\":2,\"total_tokens\":9,\"cost\":\"0.1\"}",
+                "{\"prompt_tokens\":9223372036854775807,\"completion_tokens\":2,\"total_tokens\":9,\"cost\":1e1000000000}",
+                "{\"prompt_tokens\":-1,\"completion_tokens\":2,\"total_tokens\":1,\"cost\":0.00000000000000000001}");
+        AtomicInteger index = new AtomicInteger();
+        HttpServer server = server(exchange -> respond(exchange, 200,
+                "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"done\"}}],\"usage\":"
+                        + usages.get(index.getAndIncrement()) + "}"));
+        try {
+            var model = new OpenAiCompatibleAgentModel(new RuntimeProviderFactory().create(configuration(server, null)));
+            var request = new AgentModel.Request(List.of(new AgentMessage.Text(AgentMessage.Role.USER, "request")), List.of());
+            for (int test = 0; test < usages.size(); test++) {
+                AtomicReference<CompletionAccounting> reported = new AtomicReference<>();
+                assertEquals(AgentMessage.Assistant.text("done"), model.completeObserved(request,
+                        new CancellationSource(), reported::set).toCompletableFuture().get(2, TimeUnit.SECONDS));
+                assertTrue(reported.get().invalidUsage());
+                assertTrue(reported.get().invalidCost());
+                assertTrue(reported.get().usage().isEmpty());
+                assertTrue(reported.get().reportedCost().isEmpty());
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void existingFunctionalModelsRetainTheirOriginalCompletionPath() throws Exception {
+        AgentMessage.Assistant expected = AgentMessage.Assistant.text("legacy");
+        AgentModel model = (request, cancellation) -> CompletableFuture.completedFuture(expected);
+        AtomicInteger observations = new AtomicInteger();
+        var request = new AgentModel.Request(List.of(new AgentMessage.Text(AgentMessage.Role.USER, "request")), List.of());
+        assertEquals(expected, model.completeObserved(request, new CancellationSource(), ignored -> observations.incrementAndGet())
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(0, observations.get());
+    }
 
     @Test
     public void serializesToolsExecutesMultipleCallsAndReturnsFinalText() throws Exception {

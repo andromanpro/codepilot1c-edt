@@ -8,12 +8,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 import com.codepilot1c.cli.platform.HostSystem;
 import com.codepilot1c.cli.platform.OperatingSystem;
 
 /** Discovers EDT without invoking it or depending on Eclipse APIs. */
 public final class EdtInstallationDiscovery {
+    private static final Pattern VERSION_DIRECTORY = Pattern.compile(
+            "(?i)(?:1c-)?(?:edt-)?(20[0-9]{2})[.]([0-9]{1,6})(?:[.]([0-9]{1,6}))?(?:[.]([0-9]{1,6}))?(?:[.]app)?");
     private final HostSystem host;
 
     public EdtInstallationDiscovery(HostSystem host) { this.host = host; }
@@ -40,7 +43,36 @@ public final class EdtInstallationDiscovery {
         Optional<EdtInstallation> property = validateHome(host.systemProperty("edt.home"), "system-property");
         if (property.isPresent()) return property;
         Optional<EdtInstallation> environment = validateHome(host.environment("EDT_HOME"), "environment");
-        return environment.isPresent() ? environment : discover().stream().findFirst();
+        if (environment.isPresent()) return environment;
+        return discover().stream().min(Comparator
+                .comparing((EdtInstallation installation) -> !installation.supportsHeadlessApplication())
+                .thenComparingInt(installation -> sourcePriority(installation.source()))
+                .thenComparing(EdtInstallation::home,
+                        (left, right) -> java.util.Arrays.compare(versionInPath(right), versionInPath(left)))
+                .thenComparing(EdtInstallation::home, String.CASE_INSENSITIVE_ORDER));
+    }
+
+    private static int sourcePriority(String source) {
+        return switch (source) {
+            case "system-property" -> 0;
+            case "environment" -> 1;
+            case "standard" -> 2;
+            default -> 3;
+        };
+    }
+
+    private static int[] versionInPath(String path) {
+        int[] version = new int[4];
+        for (String segment : path.replace('\\', '/').split("/")) {
+            var match = VERSION_DIRECTORY.matcher(segment);
+            if (match.matches()) {
+                for (int i = 0; i < version.length; i++) {
+                    String part = match.group(i + 1);
+                    version[i] = part == null ? 0 : Integer.parseInt(part);
+                }
+            }
+        }
+        return version;
     }
 
     /** Validates one explicit Eclipse home without mutating process properties. */

@@ -53,9 +53,9 @@ public class EdtStartFailureDiagnosticsTest {
         assertEquals(ExitCodes.EDT_UNAVAILABLE, failure.exitCode());
         Map<String, Object> details = failure.details();
         assertEquals(ID, details.get("instanceId"));
-        assertEquals("/workspace", details.get("workspace"));
+        assertEquals(fixture.files.canonicalDirectory("/workspace").toString(), details.get("workspace"));
         assertEquals(9123, details.get("port"));
-        assertEquals(Path.of("/logs/" + ID + ".log").toString(), details.get("logFile"));
+        assertEquals(Path.of("/logs/" + ID + ".log").toAbsolutePath().normalize().toString(), details.get("logFile"));
         assertEquals("http://127.0.0.1:9123", details.get("readinessUrl"));
         assertEquals("eclipse", details.get("launcherKind"));
 
@@ -78,7 +78,7 @@ public class EdtStartFailureDiagnosticsTest {
         assertEquals("process_exited", failure.error());
         Map<String, Object> details = failure.details();
         assertEquals(ID, details.get("instanceId"));
-        assertEquals(Path.of("/logs/" + ID + ".log").toString(), details.get("logFile"));
+        assertEquals(Path.of("/logs/" + ID + ".log").toAbsolutePath().normalize().toString(), details.get("logFile"));
         assertEquals("ConnectException", ((Map<?, ?>) details.get("lastProbe")).get("detail"));
         assertNoLaunchSecrets(details);
     }

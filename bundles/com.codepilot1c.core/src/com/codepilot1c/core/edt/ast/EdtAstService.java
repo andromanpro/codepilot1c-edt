@@ -33,6 +33,11 @@ public class EdtAstService implements IEdtAstService {
     }
 
     @Override
+    public MetadataDependencyGraph.Result dependencyGraph(FindReferencesRequest req, MetadataDependencyGraph.Options options) {
+        return referenceService.dependencyGraph(req, options);
+    }
+
+    @Override
     public MetadataDetailsResult getMetadataDetails(MetadataDetailsRequest req) {
         return metadataInspectorService.getMetadataDetails(req);
     }

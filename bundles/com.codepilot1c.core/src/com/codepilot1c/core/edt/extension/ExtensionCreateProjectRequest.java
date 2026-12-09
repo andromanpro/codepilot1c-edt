@@ -6,7 +6,9 @@ import java.util.Locale;
 
 import com._1c.g5.v8.dt.metadata.mdclass.CompatibilityMode;
 import com._1c.g5.v8.dt.metadata.mdclass.ConfigurationExtensionPurpose;
+import com._1c.g5.v8.dt.metadata.mdclass.util.MdClassUtil;
 import com._1c.g5.v8.dt.platform.version.Version;
+import com.codepilot1c.core.edt.metadata.EdtProjectVersion;
 import com.codepilot1c.core.edt.metadata.MetadataOperationCode;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
 
@@ -47,15 +49,7 @@ public record ExtensionCreateProjectRequest(
                         "Invalid project_path: " + e.getMessage(), false); //$NON-NLS-1$
             }
         }
-        if (version != null && !version.isBlank()) {
-            try {
-                Version.create(version.trim());
-            } catch (RuntimeException e) {
-                throw new MetadataOperationException(
-                        MetadataOperationCode.INVALID_PROPERTY_VALUE,
-                        "Invalid version: " + version, false); //$NON-NLS-1$
-            }
-        }
+        effectiveVersion(null);
         effectivePurpose();
         effectiveCompatibilityMode();
     }
@@ -83,10 +77,7 @@ public record ExtensionCreateProjectRequest(
     }
 
     public Version effectiveVersion(Version fallback) {
-        if (version == null || version.isBlank()) {
-            return fallback != null ? fallback : Version.LATEST;
-        }
-        return Version.create(version.trim());
+        return EdtProjectVersion.resolve(version, fallback);
     }
 
     public ConfigurationExtensionPurpose effectivePurpose() {
@@ -118,6 +109,36 @@ public record ExtensionCreateProjectRequest(
                     MetadataOperationCode.INVALID_PROPERTY_VALUE,
                     "Unsupported compatibility_mode: " + compatibilityMode, false); //$NON-NLS-1$
         }
+    }
+
+    CompatibilityMode resolveCompatibilityMode(Version projectVersion, CompatibilityMode baseMode) {
+        CompatibilityMode explicitMode = effectiveCompatibilityMode();
+        if (explicitMode != null) {
+            if (baseMode != null && explicitMode.getValue() > baseMode.getValue()) {
+                throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                        "compatibility_mode " + explicitMode.getLiteral()
+                                + " exceeds base configuration compatibility mode " + baseMode.getLiteral(),
+                        false);
+            }
+            if (Version.create(explicitMode.getLiteral()).compareTo(projectVersion) > 0) {
+                throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                        "compatibility_mode " + explicitMode.getLiteral()
+                                + " exceeds the selected platform " + projectVersion,
+                        false);
+            }
+            return explicitMode;
+        }
+        if (baseMode != null && Version.create(baseMode.getLiteral()).compareTo(projectVersion) <= 0) {
+            return baseMode;
+        }
+        CompatibilityMode defaultMode = MdClassUtil.getCompatibilityMode(
+                projectVersion.getMajor(), projectVersion.getMinor(), projectVersion.getMicro());
+        if (defaultMode == null) {
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                    "No default extension compatibility mode for project version " + projectVersion
+                            + ". Specify compatibility_mode explicitly.", false); //$NON-NLS-1$
+        }
+        return defaultMode;
     }
 
     private String normalizeCompatibilityModeToken(String raw) {

@@ -2,10 +2,12 @@ package com.codepilot1c.core.edt.metadata;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
@@ -17,16 +19,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.eclipse.core.resources.IProject;
+import org.eclipse.emf.ecore.EClass;
+import org.eclipse.emf.ecore.EObject;
 import org.junit.Test;
 
+import com._1c.g5.v8.dt.core.platform.IV8Project;
+import com._1c.g5.v8.dt.core.platform.IV8ProjectManager;
 import com._1c.g5.v8.dt.form.model.Button;
 import com._1c.g5.v8.dt.form.model.Form;
 import com._1c.g5.v8.dt.form.model.FormCommand;
 import com._1c.g5.v8.dt.form.model.FormFactory;
+import com._1c.g5.v8.dt.form.model.FormItemContainer;
+import com._1c.g5.v8.dt.form.model.FormPackage;
+import com._1c.g5.v8.dt.form.service.item.IFormItemManagementService;
 import com._1c.g5.v8.dt.mcore.Event;
 import com._1c.g5.v8.dt.mcore.McoreFactory;
 import com._1c.g5.v8.dt.mcore.util.Environments;
 import com._1c.g5.v8.dt.metadata.mdclass.ScriptVariant;
+import com._1c.g5.v8.dt.platform.version.Version;
 
 import com.codepilot1c.core.edt.forms.BslHandlerStubGenerator;
 import com.codepilot1c.core.edt.forms.BslHandlerStubGenerator.StubText;
@@ -42,8 +53,12 @@ import com.codepilot1c.core.edt.metadata.EdtMetadataService.RollbackAttempt;
 
 public class AddCommandStubTest {
 
+    private static final IProject FORM_PROJECT = EdtNativeCreationTest.proxy(IProject.class, (proxy, method, arguments) -> {
+        throw new AssertionError("Unexpected form project access: " + method.getName());
+    });
+
     private final EdtMetadataService service = new EdtMetadataService(
-            new EdtMetadataGateway(), new EventHandlerTargetResolver(target -> List.of()));
+            new FormGateway(), new EventHandlerTargetResolver(target -> List.of()));
 
     @Test
     public void addCommandRegistersCommandActionPendingStub() throws Exception {
@@ -188,6 +203,9 @@ public class AddCommandStubTest {
 
         assertEquals(1, pendingStubs.size());
         assertEquals("RunAction", accessor(pendingStubs.get(0), "handlerName")); //$NON-NLS-1$ //$NON-NLS-2$
+        Button created = (Button) form.getItems().get(0);
+        assertEquals("RunButton", created.getName());
+        assertSame(form.getFormCommands().get(0), created.getCommandName());
     }
 
     @Test
@@ -270,7 +288,7 @@ public class AddCommandStubTest {
         onOpen.setNameRu("ПриОткрытии"); //$NON-NLS-1$
         onOpen.setEnvironments(Environments.ALL_CLIENTS);
         EdtMetadataService eventService = new EdtMetadataService(
-                new EdtMetadataGateway(), new EventHandlerTargetResolver(target -> List.of(onOpen)));
+                new FormGateway(), new EventHandlerTargetResolver(target -> List.of(onOpen)));
         Form form = FormFactory.eINSTANCE.createForm();
         Map<String, Object> eventOperation = new LinkedHashMap<>();
         eventOperation.put("op", "add_event_handler"); //$NON-NLS-1$ //$NON-NLS-2$
@@ -375,9 +393,60 @@ public class AddCommandStubTest {
             List<Map<String, Object>> operations,
             List<Object> pendingStubs) throws Exception {
         Method method = EdtMetadataService.class.getDeclaredMethod(
-                "applyFormModelOperations", Form.class, List.class, List.class); //$NON-NLS-1$
+                "applyFormModelOperations", Form.class, List.class, List.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class); //$NON-NLS-1$
         method.setAccessible(true);
-        method.invoke(targetService, form, operations, pendingStubs);
+        Field field = EdtMetadataService.class.getDeclaredField("nativeCreation");
+        field.setAccessible(true);
+        EdtNativeCreation creation = (EdtNativeCreation) field.get(targetService);
+        ReflectiveOperationException failure = creation.inProject(FORM_PROJECT, () -> {
+            try {
+                method.invoke(targetService, form, operations, pendingStubs, null);
+                return null;
+            } catch (ReflectiveOperationException error) {
+                return error;
+            }
+        });
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private static final class FormGateway extends EdtMetadataGateway {
+        private final IV8Project v8Project = EdtNativeCreationTest.proxy(IV8Project.class, (proxy, method, arguments) -> {
+            assertEquals("getVersion", method.getName());
+            return Version.LATEST;
+        });
+
+        @Override
+        public IV8ProjectManager getV8ProjectManager() {
+            return EdtNativeCreationTest.proxy(IV8ProjectManager.class, (proxy, method, arguments) -> {
+                assertEquals("getProject", method.getName());
+                assertSame(FORM_PROJECT, arguments[0]);
+                return v8Project;
+            });
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        <T extends EObject> T createFormModelObject(EClass type, EObject owner, Version version) {
+            assertSame(FormPackage.Literals.FORM_COMMAND, type);
+            assertTrue(owner instanceof Form);
+            assertSame(Version.LATEST, version);
+            return (T) FormFactory.eINSTANCE.createFormCommand();
+        }
+
+        @Override
+        IFormItemManagementService getFormItemManagementService() {
+            return EdtNativeCreationTest.proxy(IFormItemManagementService.class, (proxy, method, arguments) -> {
+                assertEquals("addButton", method.getName());
+                FormItemContainer container = (FormItemContainer) arguments[0];
+                Button button = FormFactory.eINSTANCE.createButton();
+                button.setId(1);
+                button.setCommandName((FormCommand) arguments[1]);
+                container.getItems().add(button);
+                return button;
+            });
+        }
     }
 
     private static Object accessor(Object target, String name) throws Exception {

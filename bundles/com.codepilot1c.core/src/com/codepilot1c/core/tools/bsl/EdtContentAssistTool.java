@@ -7,8 +7,11 @@ import com.codepilot1c.core.tools.AbstractTool;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
+import org.eclipse.ui.PlatformUI;
+
 import com.codepilot1c.core.edt.ast.ContentAssistRequest;
 import com.codepilot1c.core.edt.ast.ContentAssistResult;
+import com.codepilot1c.core.edt.ast.EdtAstErrorCode;
 import com.codepilot1c.core.edt.ast.EdtAstException;
 import com.codepilot1c.core.edt.ast.EdtAstServices;
 import com.google.gson.Gson;
@@ -41,7 +44,7 @@ public class EdtContentAssistTool extends AbstractTool {
 
     @Override
     public String getDescription() {
-        return "Возвращает EDT content assist для позиции в BSL. Используй, когда нужны варианты автодополнения."; //$NON-NLS-1$
+        return "Возвращает автодополнение BSL через редактор открытой EDT. Для анализа без окна используйте bsl_scope_members или inspect_platform_reference."; //$NON-NLS-1$
     }
 
     @Override
@@ -55,6 +58,12 @@ public class EdtContentAssistTool extends AbstractTool {
             Map<String, Object> parameters = params.getRaw();
             try {
                 ContentAssistRequest request = ContentAssistRequest.fromParameters(parameters);
+                if (!PlatformUI.isWorkbenchRunning()) {
+                    request.validate();
+                    throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
+                            "BSL content assist requires a running EDT workbench. Use bsl_scope_members or "
+                                    + "inspect_platform_reference in headless mode.", false); //$NON-NLS-1$
+                }
                 ContentAssistResult result = EdtAstServices.getInstance().getContentAssist(request);
                 return ToolResult.success(GSON.toJson(result));
             } catch (EdtAstException e) {

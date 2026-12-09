@@ -57,7 +57,7 @@ public class EdtSupervisorTest {
 
     @Test public void rejectsLockedWorkspaceAndUnavailablePortBeforeLaunching() {
         Fixture locked = new Fixture();
-        locked.files.values.put(Path.of("/workspace/.metadata/.lock"), "locked");
+        locked.files.values.put(locked.files.canonicalDirectory("/workspace").resolve(".metadata").resolve(".lock"), "locked");
         SupervisorException lockError = assertThrows(SupervisorException.class,
                 () -> locked.supervisor().start(new StartRequest("/workspace", "/edt", 9123, Duration.ofSeconds(1))));
         assertEquals("workspace_locked", lockError.error());
@@ -195,7 +195,7 @@ public class EdtSupervisorTest {
 
     @Test public void hostOverwriteWithoutLogFileRemainsVisibleAndStoppable() throws Exception {
         Fixture fixture = new Fixture();
-        Path recordPath = Path.of("/registry/" + ID + ".json");
+        Path recordPath = fixture.registry().directory().resolve(ID + ".json");
         fixture.files.values.put(recordPath, """
                 {"schemaVersion":1,"instanceId":"11111111-2222-3333-4444-555555555555",\
                 "pid":314,"port":9123,"baseUrl":"http://127.0.0.1:9123",\

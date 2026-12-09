@@ -1,7 +1,10 @@
 package com.codepilot1c.core.edt.validation;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import com.codepilot1c.core.edt.metadata.MetadataOperationCode;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
@@ -21,11 +24,13 @@ public enum ValidationOperation {
     DCS_CREATE_MAIN_SCHEMA("dcs_create_main_schema"), //$NON-NLS-1$
     DCS_UPSERT_QUERY_DATASET("dcs_upsert_query_dataset"), //$NON-NLS-1$
     DCS_UPSERT_PARAMETER("dcs_upsert_parameter"), //$NON-NLS-1$
+    DCS_UPSERT_BORDER_APPEARANCE("dcs_upsert_border_appearance"),
     DCS_UPSERT_CALCULATED_FIELD("dcs_upsert_calculated_field"), //$NON-NLS-1$
     ADD_METADATA_CHILD("add_metadata_child"), //$NON-NLS-1$
     ENSURE_MODULE_ARTIFACT("ensure_module_artifact"), //$NON-NLS-1$
     UPDATE_METADATA("update_metadata"), //$NON-NLS-1$
     DELETE_METADATA("delete_metadata"), //$NON-NLS-1$
+    MUTATE_COMMAND_INTERFACE("mutate_command_interface"),
     MUTATE_FORM_MODEL("mutate_form_model"), //$NON-NLS-1$
     MUTATE_ROLE_RIGHTS("mutate_role_rights"), //$NON-NLS-1$
     RENDER_TEMPLATE("render_template"); //$NON-NLS-1$
@@ -38,6 +43,11 @@ public enum ValidationOperation {
 
     public String getToolName() {
         return toolName;
+    }
+
+    public static List<String> publicToolNames() {
+        return Stream.concat(Arrays.stream(values()).map(ValidationOperation::getToolName),
+                Stream.of("external_manage", "extension_manage", "dcs_manage")).toList();
     }
 
     public static ValidationOperation fromString(String value) {
@@ -94,6 +104,7 @@ public enum ValidationOperation {
             case "create_schema" -> DCS_CREATE_MAIN_SCHEMA; //$NON-NLS-1$
             case "upsert_dataset" -> DCS_UPSERT_QUERY_DATASET; //$NON-NLS-1$
             case "upsert_param" -> DCS_UPSERT_PARAMETER; //$NON-NLS-1$
+            case "upsert_border_appearance" -> DCS_UPSERT_BORDER_APPEARANCE;
             case "upsert_field" -> DCS_UPSERT_CALCULATED_FIELD; //$NON-NLS-1$
             default -> throw unsupportedCompositeCommand("dcs_manage", payload); //$NON-NLS-1$
         };

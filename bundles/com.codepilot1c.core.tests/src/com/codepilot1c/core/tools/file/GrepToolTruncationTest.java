@@ -8,6 +8,7 @@
 package com.codepilot1c.core.tools.file;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.codepilot1c.core.tools.ToolResult;
@@ -21,6 +22,28 @@ import org.junit.Test;
  * marker line.
  */
 public class GrepToolTruncationTest {
+
+    @Test
+    public void defaultSearchCoversRightsAndCommandInterface() {
+        assertTrue(GrepTool.matchesFilePattern("Rights.rights", null));
+        assertTrue(GrepTool.matchesFilePattern("CommandInterface.cmi", null));
+        assertTrue(GrepTool.matchesFilePattern("HomePageWorkArea.hpwa", null));
+        assertTrue(GrepTool.matchesFilePattern("Module.bsl", null));
+        assertFalse(GrepTool.matchesFilePattern("Picture.png", null));
+    }
+
+    @Test
+    public void explicitBraceGlobSelectsOnlyTheRequestedExtensions() {
+        var glob = GrepTool.compileFilePattern("*.{rights,form}");
+        assertTrue(GrepTool.matchesFilePattern("Rights.rights", glob));
+        assertTrue(GrepTool.matchesFilePattern("Form.form", glob));
+        assertFalse(GrepTool.matchesFilePattern("Module.bsl", glob));
+    }
+
+    @Test
+    public void invalidGlobIsRejectedBeforeWorkspaceSearch() {
+        assertThrows(IllegalArgumentException.class, () -> GrepTool.compileFilePattern("*.{rights,form"));
+    }
 
     @Test
     public void oversizedMatchSetIsTruncatedAndMarkerAppended() {

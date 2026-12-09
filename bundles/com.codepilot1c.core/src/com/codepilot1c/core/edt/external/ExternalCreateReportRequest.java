@@ -4,6 +4,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 
 import com._1c.g5.v8.dt.platform.version.Version;
+import com.codepilot1c.core.edt.metadata.EdtProjectVersion;
 import com.codepilot1c.core.edt.metadata.MetadataOperationCode;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
 
@@ -49,15 +50,7 @@ public record ExternalCreateReportRequest(
                         "Invalid project_path: " + e.getMessage(), false); //$NON-NLS-1$
             }
         }
-        if (version != null && !version.isBlank()) {
-            try {
-                Version.create(version.trim());
-            } catch (RuntimeException e) {
-                throw new MetadataOperationException(
-                        MetadataOperationCode.INVALID_PROPERTY_VALUE,
-                        "Invalid version: " + version, false); //$NON-NLS-1$
-            }
-        }
+        effectiveVersion(null);
     }
 
     public String normalizedProjectName() {
@@ -80,10 +73,7 @@ public record ExternalCreateReportRequest(
     }
 
     public Version effectiveVersion(Version fallback) {
-        if (version == null || version.isBlank()) {
-            return fallback != null ? fallback : Version.LATEST;
-        }
-        return Version.create(version.trim());
+        return EdtProjectVersion.resolve(version, fallback);
     }
 
     public String normalizedSynonym() {

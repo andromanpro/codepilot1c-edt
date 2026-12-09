@@ -19,6 +19,7 @@ import com.codepilot1c.core.edt.validation.MetadataRequestValidationService;
 import com.codepilot1c.core.edt.validation.ValidationOperation;
 import com.codepilot1c.core.logging.LogSanitizer;
 import com.codepilot1c.core.logging.VibeLogger;
+import com.google.gson.Gson;
 
 /**
  * Tool for creating nested metadata objects for different metadata owners.
@@ -27,6 +28,7 @@ import com.codepilot1c.core.logging.VibeLogger;
 public class AddMetadataChildTool extends AbstractTool {
 
     private static final VibeLogger.CategoryLogger LOG = VibeLogger.forClass(AddMetadataChildTool.class);
+    private static final Gson GSON = new Gson();
 
     private static final String SCHEMA = """
             {
@@ -59,7 +61,7 @@ public class AddMetadataChildTool extends AbstractTool {
                 },
                 "form_usage": {
                   "type": "string",
-                  "enum": ["OBJECT", "LIST", "CHOICE", "AUXILIARY", "object", "list", "choice", "auxiliary"],
+                  "enum": ["OBJECT", "RECORD", "LIST", "CHOICE", "AUXILIARY", "object", "record", "list", "choice", "auxiliary"],
                   "description": "Роль формы (используется при child_kind=Form)"
                 },
                 "managed": {
@@ -94,7 +96,7 @@ public class AddMetadataChildTool extends AbstractTool {
                 },
                 "properties": {
                   "type": "object",
-                  "description": "Дополнительные параметры. Для batch: children=[{name,synonym,comment}]"
+                  "description": "Для пакета: children=[{name,synonym,comment,...}]. Существующие элементы сохраняются. Для реквизитов, измерений и ресурсов укажите type и при необходимости length, fixed, precision, scale, nonNegative, dateFractions, stringQualifiers, numberQualifiers, dateQualifiers, multiLine, passwordMode, markNegatives, mask, fillChecking, dataHistory, fullTextSearch или indexing. Неизвестные свойства отклоняются. В составном типе задавайте квалификаторы отдельно для каждого компонента."
                 },
                 "validation_token": {
                   "type": "string",
@@ -188,7 +190,17 @@ public class AddMetadataChildTool extends AbstractTool {
                 LOG.info("[%s] SUCCESS in %s, fqn=%s", opId, // $NON-NLS-1$
                         LogSanitizer.formatDuration(System.currentTimeMillis() - startedAt),
                         result.fqn());
-                return ToolResult.success(result.formatForLlm());
+                if (result.batchItems().isEmpty()) {
+                    return ToolResult.success(result.formatForLlm());
+                }
+                long created = result.batchItems().stream().filter(MetadataOperationResult.ChildBatchItem::created).count();
+                int skipped = result.batchItems().size() - (int) created;
+                return ToolResult.success(result.formatForLlm(), GSON.toJsonTree(Map.of(
+                        "status", skipped == 0 ? "completed" : "partial_success",
+                        "project", result.projectName(),
+                        "created_count", created,
+                        "skipped_count", skipped,
+                        "items", result.batchItems())).getAsJsonObject());
             } catch (MetadataOperationException e) {
                 LOG.warn("[%s] FAILED in %s: %s (%s)", opId, // $NON-NLS-1$
                         LogSanitizer.formatDuration(System.currentTimeMillis() - startedAt),
@@ -280,10 +292,7 @@ public class AddMetadataChildTool extends AbstractTool {
         if (baseProperties != null && !baseProperties.isEmpty()) {
             merged.putAll(baseProperties);
         }
-        putIfPresent(merged, "form_usage", parameters.get("form_usage")); //$NON-NLS-1$ //$NON-NLS-2$
-        putIfPresent(merged, "managed", parameters.get("managed")); //$NON-NLS-1$ //$NON-NLS-2$
-        putIfPresent(merged, "set_as_default", parameters.get("set_as_default")); //$NON-NLS-1$ //$NON-NLS-2$
-        putIfPresent(merged, "wait_ms", parameters.get("wait_ms")); //$NON-NLS-1$ //$NON-NLS-2$
+        MetadataRequestValidationService.mergeFormChildOptions(merged, parameters);
         return merged;
     }
 

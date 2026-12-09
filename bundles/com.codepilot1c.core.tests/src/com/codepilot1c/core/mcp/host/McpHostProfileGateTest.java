@@ -163,10 +163,10 @@ public class McpHostProfileGateTest {
 
         McpMessage fourArgument = new McpHostRequestRouter(
                 exposure, List.of(), prompts(), McpHostConfig.MutationPolicy.ALLOW)
-                .route(request("tools/list", Map.of()), session()); //$NON-NLS-1$
+                .route(request("tools/list", Map.of("profile", "legacy")), session()); //$NON-NLS-1$
         McpMessage explicitLegacy = new McpHostRequestRouter(
                 exposure, List.of(), prompts(), McpHostConfig.MutationPolicy.ALLOW, "") //$NON-NLS-1$
-                .route(request("tools/list", Map.of()), session()); //$NON-NLS-1$
+                .route(request("tools/list", Map.of("profile", "legacy")), session()); //$NON-NLS-1$
 
         assertEquals(new Gson().toJson(fourArgument.getResult()),
                 new Gson().toJson(explicitLegacy.getResult()));
@@ -182,7 +182,7 @@ public class McpHostProfileGateTest {
                     name, mutating, mutating, mutating));
             McpHostRequestRouter router = router(McpHostConfig.MutationPolicy.ALLOW, "  "); //$NON-NLS-1$
             Map<String, Object> listed = listedTool(router.route(
-                    request("tools/list", Map.of()), session()), name); //$NON-NLS-1$
+                    request("tools/list", Map.of("profile", "legacy")), session()), name); //$NON-NLS-1$
 
             assertFalse(name, listed.containsKey("_meta")); //$NON-NLS-1$
             if (mutating) {
@@ -202,7 +202,7 @@ public class McpHostProfileGateTest {
         McpHostRequestRouter router = router(McpHostConfig.MutationPolicy.ALLOW, ""); //$NON-NLS-1$
 
         Map<String, Object> listed = listedTool(router.route(
-                request("tools/list", Map.of()), session()), tool.getName()); //$NON-NLS-1$
+                request("tools/list", Map.of("profile", "legacy")), session()), tool.getName()); //$NON-NLS-1$
         assertEquals(Boolean.TRUE, annotations(listed).get("destructiveHint")); //$NON-NLS-1$
         assertFalse(listed.containsKey("_meta")); //$NON-NLS-1$
         assertFalse(isToolError(router.route(call(tool.getName(), Map.of()), session())));
@@ -232,7 +232,7 @@ public class McpHostProfileGateTest {
         McpHostRequestRouter router = router(new DefaultMcpToolExposurePolicy(config),
                 McpHostConfig.MutationPolicy.ALLOW, ""); //$NON-NLS-1$
 
-        Set<String> listed = listedNames(router.route(request("tools/list", Map.of()), session())); //$NON-NLS-1$
+        Set<String> listed = listedNames(router.route(request("tools/list", Map.of("profile", "legacy")), session())); //$NON-NLS-1$
         for (CapturingTool tool : List.of(sensitive, localExec)) {
             assertTrue(tool.getName(), listed.contains(tool.getName()));
             assertFalse(tool.getName(), isToolError(router.route(
@@ -315,14 +315,14 @@ public class McpHostProfileGateTest {
 
         Set<String> gsdNames = listedNames(router(
                 exposure, McpHostConfig.MutationPolicy.ALLOW, "gsd-discuss") //$NON-NLS-1$
-                .route(request("tools/list", Map.of()), session())); //$NON-NLS-1$
+                .route(request("tools/list", Map.of("profile", "legacy")), session())); //$NON-NLS-1$
         assertTrue(gsdNames.contains(read.getName()));
         assertTrue(gsdNames.contains(mutate.getName()));
         assertTrue(gsdNames.contains(unknown.getName()));
 
         Set<String> buildNames = listedNames(router(
                 exposure, McpHostConfig.MutationPolicy.ALLOW, "build") //$NON-NLS-1$
-                .route(request("tools/list", Map.of()), session())); //$NON-NLS-1$
+                .route(request("tools/list", Map.of("profile", "legacy")), session())); //$NON-NLS-1$
         assertTrue(buildNames.contains(read.getName()));
         assertTrue(buildNames.contains(mutate.getName()));
         assertTrue(buildNames.contains(unknown.getName()));
@@ -423,7 +423,7 @@ public class McpHostProfileGateTest {
                 new ConfirmingExposurePolicy(policyConfirmed.getName()),
                 McpHostConfig.MutationPolicy.ALLOW, "build"); //$NON-NLS-1$
         Map<String, Object> policyMetadata = listedTool(policyRouter.route(
-                request("tools/list", Map.of()), session()), policyConfirmed.getName()); //$NON-NLS-1$
+                request("tools/list", Map.of("profile", "legacy")), session()), policyConfirmed.getName()); //$NON-NLS-1$
         McpMessage policyResponse = policyRouter.route(
                 call(policyConfirmed.getName(), Map.of()), session());
 
@@ -448,7 +448,7 @@ public class McpHostProfileGateTest {
 
         McpMessage response = router(
                 exposure, McpHostConfig.MutationPolicy.ALLOW, "build") //$NON-NLS-1$
-                .route(request("tools/list", Map.of()), session()); //$NON-NLS-1$
+                .route(request("tools/list", Map.of("profile", "legacy")), session()); //$NON-NLS-1$
         Map<String, Object> readMetadata = listedTool(response, read.getName());
         Map<String, Object> mutateMetadata = listedTool(response, mutate.getName());
 
@@ -471,7 +471,7 @@ public class McpHostProfileGateTest {
 
         McpMessage response = router.route(call(name, Map.of()), session());
         Map<String, Object> listed = listedTool(router.route(
-                request("tools/list", Map.of()), session()), name); //$NON-NLS-1$
+                request("tools/list", Map.of("profile", "legacy")), session()), name); //$NON-NLS-1$
 
         assertSame(builtIn, registry.getTool(name));
         assertFalse(listed.containsKey("annotations")); //$NON-NLS-1$
@@ -489,7 +489,7 @@ public class McpHostProfileGateTest {
                 List.of(PermissionRule.deny(mutate.getName()).forAllResources()), true);
         for (String configuredId : List.of(profileId, "no-such-profile")) { //$NON-NLS-1$
             McpHostRequestRouter router = router(McpHostConfig.MutationPolicy.ALLOW, configuredId);
-            Set<String> listed = listedNames(router.route(request("tools/list", Map.of()), session())); //$NON-NLS-1$
+            Set<String> listed = listedNames(router.route(request("tools/list", Map.of("profile", "legacy")), session())); //$NON-NLS-1$
             assertTrue(configuredId, listed.contains(read.getName()));
             assertTrue(configuredId, listed.contains(mutate.getName()));
             assertFalse(configuredId, isToolError(router.route(call(mutate.getName(), Map.of()), session())));
@@ -609,7 +609,7 @@ public class McpHostProfileGateTest {
         McpMessage response = router(McpHostConfig.MutationPolicy.ALLOW, "") //$NON-NLS-1$
                 .route(call(tool.getName(), Map.of()), session);
 
-        assertTrue(text(response).startsWith("Tool execution failed: ")); //$NON-NLS-1$
+        assertTrue(text(response).startsWith("Tool execution failed: [TOOL_TIMEOUT] forced_timeout")); //$NON-NLS-1$
         JsonObject trace = toolTraceData(session, tool.getName());
         assertTrue(trace.has("exception_type")); //$NON-NLS-1$
         assertTrue(trace.has("exception_message")); //$NON-NLS-1$
@@ -1062,7 +1062,8 @@ public class McpHostProfileGateTest {
         public Optional<CompletableFuture<ToolResult>> executeIfCurrent(
                 ToolCall toolCall, Map<String, Object> parameters,
                 AgentTraceSession traceSession, String parentEventId,
-                ToolExecutionContext context, ToolResolution resolution) {
+                ToolExecutionContext context, ToolResolution resolution,
+                com.codepilot1c.runtime.agent.CancellationToken cancellation) {
             return Optional.of(CompletableFuture.failedFuture(
                     new TimeoutException("forced timeout"))); //$NON-NLS-1$
         }
@@ -1087,10 +1088,11 @@ public class McpHostProfileGateTest {
         public Optional<CompletableFuture<ToolResult>> executeIfCurrent(
                 ToolCall toolCall, Map<String, Object> parameters,
                 AgentTraceSession traceSession, String parentEventId,
-                ToolExecutionContext context, ToolResolution resolution) {
+                ToolExecutionContext context, ToolResolution resolution,
+                com.codepilot1c.runtime.agent.CancellationToken cancellation) {
             registry.registerDynamicTool(replacement, capability);
             return super.executeIfCurrent(toolCall, parameters, traceSession,
-                    parentEventId, context, resolution);
+                    parentEventId, context, resolution, cancellation);
         }
     }
 }

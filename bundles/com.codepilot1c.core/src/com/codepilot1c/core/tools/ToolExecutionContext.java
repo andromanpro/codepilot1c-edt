@@ -9,6 +9,8 @@ package com.codepilot1c.core.tools;
 
 import java.util.Objects;
 
+import com.codepilot1c.core.tools.file.InitialFileCreationTracker;
+
 import com.codepilot1c.core.agent.profiles.AgentCapability;
 import com.codepilot1c.core.agent.profiles.AgentProfile;
 import com.codepilot1c.core.agent.profiles.ProfileCapabilities;
@@ -21,17 +23,27 @@ import com.codepilot1c.core.agent.profiles.ProfileCapabilities;
  * @param delegationDepth current delegation depth
  * @param projectPath project captured by the owning view for this turn
  * @param sessionId session captured by the owning view for this turn
+ * @param initialFileCreation optional host-owned first-creation scope for one worker attempt
  */
 public record ToolExecutionContext(
         String parentProfileId,
         AgentCapability delegationCeiling,
         int delegationDepth,
         String projectPath,
-        String sessionId) {
+        String sessionId,
+        InitialFileCreationTracker initialFileCreation) {
 
     private static final String UNSCOPED_PROFILE = ""; //$NON-NLS-1$
     private static final ToolExecutionContext UNSCOPED =
             new ToolExecutionContext(UNSCOPED_PROFILE, AgentCapability.MUTATING, 0, "", ""); //$NON-NLS-1$ //$NON-NLS-2$
+    private static final ToolExecutionContext DIRECT_MCP_HOST =
+            new ToolExecutionContext("mcp-host", AgentCapability.MUTATING, 0); //$NON-NLS-1$
+
+    /** Compatibility constructor for callers without an assigned first-creation scope. */
+    public ToolExecutionContext(String parentProfileId, AgentCapability delegationCeiling, int delegationDepth,
+            String projectPath, String sessionId) {
+        this(parentProfileId, delegationCeiling, delegationDepth, projectPath, sessionId, null);
+    }
 
     /** Compatibility constructor for callers that do not own a view/session identity. */
     public ToolExecutionContext(
@@ -56,6 +68,16 @@ public record ToolExecutionContext(
      */
     public static ToolExecutionContext unscoped() {
         return UNSCOPED;
+    }
+
+    /** Context assigned by the MCP router after its exposure and permission checks. */
+    public static ToolExecutionContext directMcpHost() {
+        return DIRECT_MCP_HOST;
+    }
+
+    /** Identifies host routing independently of any user-configurable profile ID. */
+    public boolean isDirectMcpHost() {
+        return this == DIRECT_MCP_HOST;
     }
 
     /**
@@ -93,9 +115,9 @@ public record ToolExecutionContext(
     }
 
     /**
-     * Returns whether this context identifies a trusted parent profile.
+     * Returns whether this context carries a caller profile.
      *
-     * @return {@code true} for agent-loop calls
+     * @return {@code true} for scoped calls, including MCP host calls
      */
     public boolean isScoped() {
         return !UNSCOPED_PROFILE.equals(parentProfileId);

@@ -9,6 +9,8 @@ public interface IEdtAstService {
 
     ReferenceSearchResult findReferences(FindReferencesRequest req);
 
+    MetadataDependencyGraph.Result dependencyGraph(FindReferencesRequest req, MetadataDependencyGraph.Options options);
+
     MetadataDetailsResult getMetadataDetails(MetadataDetailsRequest req);
 
     MetadataIndexResult scanMetadataIndex(MetadataIndexRequest req);

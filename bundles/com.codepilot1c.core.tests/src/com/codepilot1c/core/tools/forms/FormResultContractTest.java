@@ -75,6 +75,23 @@ public class FormResultContractTest {
     }
 
     @Test
+    public void pendingPersistenceReportsTheCommittedWriteWithoutClaimingCompletion() {
+        HandlerStubReport stubs = HandlerStubReport.empty();
+        String form = "Catalog.Products.Form.ItemForm";
+        FormRecipeResult recipe = new FormRecipeResult("Project", form, 1, 2, 3, 4, List.of(), stubs, true);
+        UpdateFormModelResult mutation = new UpdateFormModelResult("Project", form, 1, List.of(), stubs, true);
+
+        for (JsonObject payload : List.of(FormResultPayloads.formRecipeSuccess(recipe),
+                FormResultPayloads.formModelSuccess(mutation))) {
+            assertTrue(payload.get("model_committed").getAsBoolean());
+            assertTrue(payload.get("persistence_pending").getAsBoolean());
+            assertFalse(payload.get("complete").getAsBoolean());
+        }
+        assertTrue(recipe.formatForLlm().contains("Сохранение на диск не подтверждено."));
+        assertTrue(mutation.formatForLlm().contains("Сохранение на диск не подтверждено."));
+    }
+
+    @Test
     public void mutateFormModelReturnsStructuredPartialFailurePayload() {
         JsonObject structured = FormResultPayloads.partialFailure(partialFailure(
                 0, 0, 0, List.of(), List.of()));

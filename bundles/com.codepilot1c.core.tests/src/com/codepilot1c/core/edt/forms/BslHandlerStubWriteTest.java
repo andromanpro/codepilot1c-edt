@@ -84,6 +84,31 @@ public class BslHandlerStubWriteTest {
     }
 
     @Test
+    public void englishGenerationDoesNotDuplicateAnExistingRussianHandler() {
+        InMemoryModuleFileWriter writer = new InMemoryModuleFileWriter();
+        String original = "&НаКлиенте\nПроцедура ПроверитьИсполнение(Команда)\n"
+                + "\tСообщить(\"готово\");\nКонецПроцедуры\n";
+        writer.seed(MODULE_PATH, original);
+        StubText stub = new BslHandlerStubGenerator().generateCommandAction(
+                "ПроверитьИсполнение", ScriptVariant.ENGLISH);
+        assertEquals(StubWriteOutcome.SKIPPED_EXISTING_WARN,
+                new BslHandlerStubWriter(writer).write(MODULE_PATH, "ПроверитьИсполнение",
+                        stub, ScriptVariant.ENGLISH));
+        assertEquals(original, writer.read(MODULE_PATH));
+    }
+
+    @Test
+    public void caseInsensitiveHandlerDeclarationWinsOverASameNamedStub() {
+        InMemoryModuleFileWriter writer = new InMemoryModuleFileWriter();
+        String original = "procedure Handle(command)\nEndProcedure\n";
+        writer.seed(MODULE_PATH, original);
+        StubText stub = new BslHandlerStubGenerator().generateCommandAction("HANDLE", ScriptVariant.ENGLISH);
+        assertEquals(StubWriteOutcome.SKIPPED_EXISTING_WARN,
+                new BslHandlerStubWriter(writer).write(MODULE_PATH, "HANDLE", stub, ScriptVariant.ENGLISH));
+        assertEquals(original, writer.read(MODULE_PATH));
+    }
+
+    @Test
     public void identicalStubWrittenTwiceIsIdempotent() {
         InMemoryModuleFileWriter writer = new InMemoryModuleFileWriter();
         writer.seed(MODULE_PATH, ""); //$NON-NLS-1$

@@ -50,13 +50,14 @@ public class ChatProfileSelectorModelTest {
     }
 
     @Test
-    public void gsdProfilesAreAddedWithoutReplacingRegularProfiles() {
+    public void gsdProfilesFollowPlatformAvailabilityWithoutReplacingRegularProfiles() {
         System.setProperty(GsdFeatureGate.JVM_PROPERTY, Boolean.TRUE.toString());
 
         List<String> ids = optionIds();
 
         assertTrue(ids.containsAll(List.of("build", "plan", "explore"))); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
-        assertTrue(ids.stream().anyMatch(GsdFeatureGate::isGsdProfile));
+        assertEquals(GsdFeatureGate.getInstance().isPlatformSupported(),
+                ids.stream().anyMatch(GsdFeatureGate::isGsdProfile));
     }
 
     @Test
@@ -95,7 +96,7 @@ public class ChatProfileSelectorModelTest {
     public void disabledSelectedGsdProfileFallsBackToExploreAndRefreshesOptions() {
         Session session = new Session("gsd-dialog"); //$NON-NLS-1$
         System.setProperty(GsdFeatureGate.JVM_PROPERTY, Boolean.TRUE.toString());
-        assertTrue(ChatProfileSelectorModel.select(session, "gsd-discuss")); //$NON-NLS-1$
+        session.setAgentProfile("gsd-discuss"); //$NON-NLS-1$
 
         System.setProperty(GsdFeatureGate.JVM_PROPERTY, Boolean.FALSE.toString());
 

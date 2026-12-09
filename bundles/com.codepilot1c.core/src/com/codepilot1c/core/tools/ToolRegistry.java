@@ -26,6 +26,7 @@ import org.eclipse.core.runtime.IExtensionRegistry;
 import org.eclipse.core.runtime.Platform;
 
 import com.codepilot1c.core.evaluation.trace.AgentTraceSession;
+import com.codepilot1c.core.gsd.GsdFeatureGate;
 import com.google.gson.Gson;
 
 import com.codepilot1c.core.logging.VibeLogger;
@@ -41,6 +42,7 @@ import com.codepilot1c.core.tools.extension.*;
 import com.codepilot1c.core.tools.external.*;
 import com.codepilot1c.core.tools.file.*;
 import com.codepilot1c.core.tools.forms.*;
+import com.codepilot1c.core.tools.git.*;
 import com.codepilot1c.core.tools.metadata.*;
 import com.codepilot1c.core.tools.qa.*;
 import com.codepilot1c.core.tools.surface.BuiltinToolTaxonomy;
@@ -51,6 +53,8 @@ import com.codepilot1c.core.tools.meta.DiscoverToolsTool;
 import com.codepilot1c.core.tools.meta.ToolDescriptor;
 import com.codepilot1c.core.tools.meta.ToolDescriptorRegistry;
 import com.codepilot1c.core.tools.workspace.*;
+import com.codepilot1c.core.tools.gsd.*;
+import com.codepilot1c.core.tools.java.JavaCompileProbeTool;
 
 /**
  * Registry for AI tools.
@@ -130,6 +134,21 @@ public class ToolRegistry {
         detached.initialization.structuralReady();
         detached.initialization.refinementComplete();
         return detached;
+    }
+
+    /** Waits for initial extension contributions before a public MCP listener is opened. */
+    public void awaitInitialToolContributions(long timeoutMillis) throws InterruptedException {
+        InitializationControl control = initialization;
+        if (control == null || control.isRefinementComplete()) {
+            return;
+        }
+        if (control.owner == Thread.currentThread()) {
+            throw new IllegalStateException("Cannot publish MCP from a tool initialization callback"); //$NON-NLS-1$
+        }
+        if (!control.refinementCompletion.await(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            throw new IllegalStateException("Initial tool contributions did not complete within the startup deadline"); //$NON-NLS-1$
+        }
+        control.isRefinementComplete();
     }
 
     /**
@@ -250,14 +269,24 @@ public class ToolRegistry {
         List<ITool> defaults = new ArrayList<>();
         // OSS default tools (commodity)
         defaults.add(new ReadFileTool());
+        defaults.add(new AgentWorkerTool());
         defaults.add(new ListFilesTool());
         defaults.add(new EditFileTool());
+        defaults.add(new WriteTool());
         defaults.add(new WorkspaceCopyTransformTool());
         defaults.add(new WorkspaceCopyTransformBatchTool());
         defaults.add(new GrepTool());
         defaults.add(new GlobTool());
         defaults.add(new WorkspaceImportProjectTool());
+        defaults.add(new WorkspaceRemoveProjectTool());
+        defaults.add(new WorkspaceProjectReferencesTool());
+        defaults.add(new WorkspaceProjectFamilyTool());
+        defaults.add(new CleanProjectTool());
+        defaults.add(new EdtProjectContextTool());
         defaults.add(new ConnectInfobaseTool());
+        defaults.add(new GitInspectTool());
+        defaults.add(new GitMutateTool());
+        defaults.add(new GitCloneAndImportProjectTool());
         defaults.add(new ImportProjectFromInfobaseTool());
         defaults.add(new EdtContentAssistTool());
         defaults.add(new EdtFindReferencesTool());
@@ -278,6 +307,7 @@ public class ToolRegistry {
         defaults.add(new GetSymbolInfoTool());
         defaults.add(new GetBookmarksTool());
         defaults.add(new GetTasksTool());
+        defaults.add(new JavaCompileProbeTool());
 
         defaults.add(new com.codepilot1c.core.tools.profiling.StartProfilingTool());
         defaults.add(new com.codepilot1c.core.tools.profiling.GetProfilingResultsTool());
@@ -291,6 +321,7 @@ public class ToolRegistry {
         defaults.add(new EvaluateExpressionTool());
         defaults.add(new DebugStatusTool());
         defaults.add(new RunYaxunitTestsTool());
+        defaults.add(new RunBslSnippetTool());
         defaults.add(new DebugYaxunitTestsTool());
         defaults.add(new EdtFieldTypeCandidatesTool());
         defaults.add(new GetPlatformDocumentationTool());
@@ -306,6 +337,7 @@ public class ToolRegistry {
         defaults.add(new EdtValidateRequestTool());
         defaults.add(new CreateMetadataTool());
         defaults.add(new CreateFormTool());
+        defaults.add(new CopyManagedFormTool());
         defaults.add(new ApplyFormRecipeTool());
         defaults.add(new InspectFormLayoutTool());
         defaults.add(new AddMetadataChildTool());
@@ -320,7 +352,12 @@ public class ToolRegistry {
         defaults.add(new GetOneCProcessesTool());
         defaults.add(new GetInfobaseLocksTool());
         defaults.add(new GetStandaloneServerStatusTool());
+        defaults.add(new QueryEventLogTool());
+        defaults.add(new InspectCommandInterfaceTool());
+        defaults.add(new MutateCommandInterfaceTool());
+        defaults.add(new EdtStandaloneServerTool());
         defaults.add(new ResolveWebClientUrlTool());
+        defaults.add(new GetInfobaseCredentialsTool());
         defaults.add(new TailEdtLogsTool());
         defaults.add(new ExtensionManageTool());
         defaults.add(new MigrateToExtensionNativeTool());
@@ -335,13 +372,26 @@ public class ToolRegistry {
         // AnalyzeToolErrorTool, EdtUpdateInfobaseTool, EdtLaunchAppTool
         // are now dispatched through EdtDiagnosticsTool
         defaults.add(new com.codepilot1c.core.tools.workspace.UpdateInfobaseStatusTool());
+        defaults.add(new com.codepilot1c.core.tools.workspace.EdtUpdateExtensionTool());
         defaults.add(new QaRunTool());
         defaults.add(new QaPrepareFormContextTool());
         defaults.add(new QaPlanScenarioTool());
         defaults.add(new QaValidateFeatureTool());
+        defaults.add(new SkillTool());
+        defaults.add(new DelegateToAgentTool(this));
+        defaults.add(new TaskTool(this));
         defaults.add(new DiscoverToolsTool(this));
+        defaults.add(new com.codepilot1c.core.tools.memory.RememberFactTool());
 
         // GSD workflow tools
+        defaults.add(new GsdGetStateTool());
+        defaults.add(new GsdRecordDecisionTool());
+        defaults.add(new GsdCreatePlanTool());
+        defaults.add(new GsdUpdateTaskTool());
+        defaults.add(new GsdRecordEvidenceTool());
+        defaults.add(new GsdRecordVerificationOutcomeTool());
+        defaults.add(new GsdRecordShipmentTool());
+        defaults.add(new GsdTransitionTool());
         return defaults;
     }
 
@@ -625,11 +675,16 @@ public class ToolRegistry {
      * <p>Registration and direct lookup remain unchanged; feature visibility
      * is applied only at the publication boundary.</p>
      */
-    public synchronized List<ToolResolution> getModelFacingToolResolutions() { return getAllToolResolutions(); }
+    public synchronized List<ToolResolution> getModelFacingToolResolutions() {
+        GsdFeatureGate gate = GsdFeatureGate.getInstance();
+        return getAllToolResolutions().stream()
+                .filter(resolution -> gate.isToolVisible(resolution.name()))
+                .toList();
+    }
 
     /** Returns whether a registered tool is currently model-facing. */
     public boolean isToolModelFacing(String toolName) {
-        return true;
+        return GsdFeatureGate.getInstance().isToolVisible(toolName);
     }
 
     /**
@@ -973,6 +1028,7 @@ public class ToolRegistry {
     private static final class InitializationControl {
         private final Object stateLock = new Object();
         private final CountDownLatch structuralCompletion = new CountDownLatch(1);
+        private final CountDownLatch refinementCompletion = new CountDownLatch(1);
         private volatile InitializationState state = InitializationState.INITIALIZING;
         private volatile Thread owner;
         private volatile Throwable failure;
@@ -996,7 +1052,6 @@ public class ToolRegistry {
                     return;
                 }
                 state = InitializationState.STRUCTURAL_READY;
-                owner = null;
             }
             structuralCompletion.countDown();
         }
@@ -1005,8 +1060,10 @@ public class ToolRegistry {
             synchronized (stateLock) {
                 if (state == InitializationState.STRUCTURAL_READY) {
                     state = InitializationState.REFINEMENT_COMPLETE;
+                    owner = null;
                 }
             }
+            refinementCompletion.countDown();
         }
 
         private void fail(Throwable cause) {
@@ -1019,6 +1076,7 @@ public class ToolRegistry {
                 owner = null;
             }
             structuralCompletion.countDown();
+            refinementCompletion.countDown();
         }
 
         private void awaitCompletion() {

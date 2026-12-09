@@ -10,6 +10,7 @@ package com.codepilot1c.core.permissions;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
+import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -132,7 +133,7 @@ public class PermissionEvaluatorTest {
     }
 
     @Test
-    public void firstMatchKeepsLegacyRawMatchingForWindowsResource() {
+    public void firstMatchKeepsNativeFilesystemGlobSemanticsForBackslashes() {
         PermissionRule fallbackAsk = PermissionRule.ask("write_file") //$NON-NLS-1$
                 .withPriority(10)
                 .forAllResources();
@@ -141,7 +142,8 @@ public class PermissionEvaluatorTest {
                 .forResourcePattern("src/Cfg/*.mdo") //$NON-NLS-1$
                 .build();
 
-        assertEquals(fallbackAsk, PermissionEvaluator.firstMatch(
+        PermissionRule expected = File.separatorChar == '\\' ? customAllow : fallbackAsk;
+        assertEquals(expected, PermissionEvaluator.firstMatch(
                 List.of(fallbackAsk, customAllow), "write_file", //$NON-NLS-1$
                 "src\\Cfg\\Configuration.mdo").orElseThrow()); //$NON-NLS-1$
     }

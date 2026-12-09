@@ -40,7 +40,7 @@ public class UpdateMetadataTool extends AbstractTool {
                 },
                 "changes": {
                   "type": "object",
-                  "description": "Property changes for an existing object: {set:{...}, unset:[...], children_ops:[...]}. children_ops only supports rename/delete/set on EXISTING children (op: rename|delete|set). To CREATE a new child use add_metadata_child; to mutate form layout use mutate_form_model. For EventSubscription.source use set.source as a TypeDescription string or {types:[...]}."
+                  "description": "Property changes for an existing object: {set:{...}, unset:[...], children_ops:[...]}. children_ops only supports rename/delete/set on EXISTING children (op: rename|delete|set). To CREATE a new child use add_metadata_child; to mutate form layout use mutate_form_model. For EventSubscription.source use set.source as a TypeDescription string or {types:[...]}. For set.fillValue use kind and value (string, number, boolean or ISO local date), kind=ref and ref (metadata value FQN), or kind=undefined to reset. Decimal strings preserve exact precision. set.choiceParameters replaces the list with entries {name,value} using typed values, including fixedArray with values. set.choiceParameterLinks replaces entries {name,field,changeMode} with an eligible field FQN and Clear or DontChange. Empty lists clear the property."
                 },
                 "validation_token": {
                   "type": "string",

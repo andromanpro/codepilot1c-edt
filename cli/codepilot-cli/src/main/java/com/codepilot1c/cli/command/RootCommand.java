@@ -59,6 +59,7 @@ public final class RootCommand implements Callable<Integer> {
         AgentCommand agent = new AgentCommand(root);
         CommandLine agentLine = new CommandLine(agent);
         agentLine.addSubcommand("run", new AgentRunCommand(root));
+        agentLine.addSubcommand("worker", new AgentWorkerCommand(root));
         commandLine.addSubcommand("agent", agentLine);
         commandLine.addSubcommand("shell", new ShellCommand(root));
         return commandLine;

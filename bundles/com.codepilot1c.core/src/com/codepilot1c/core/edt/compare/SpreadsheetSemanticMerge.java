@@ -140,6 +140,78 @@ public final class SpreadsheetSemanticMerge {
         retainReferencedBands(merged,r,m,o,b);
         return new Analysis((SpreadsheetDocument)decode(merged,null),List.copyOf(differences),b!=null);
     }
+    /** Compares cells at their actual coordinates, with style-pool references expanded. */
+    public static CellComparison compareCells(SpreadsheetDocument base, SpreadsheetDocument head, int offset, int limit) {
+        if (offset < 0 || limit < 1 || limit > 500) {
+            throw new IllegalArgumentException("Cell comparison requires offset >= 0 and limit from 1 to 500");
+        }
+        Set<Integer> rows = new TreeSet<>(base.getRows().keySet());
+        rows.addAll(head.getRows().keySet());
+        List<CellChange> page = new ArrayList<>();
+        int[] visited = {0};
+        int total = 0;
+        for (Integer row : rows) {
+            Row before = base.getRows().get(row);
+            Row after = head.getRows().get(row);
+            Set<Integer> columns = new TreeSet<>();
+            if (before != null) columns.addAll(before.getCells().keySet());
+            if (after != null) columns.addAll(after.getCells().keySet());
+            for (Integer column : columns) {
+                Value left = cellSnapshot(before, column, base, visited);
+                Value right = cellSnapshot(after, column, head, visited);
+                if (same(left, right)) {
+                    continue;
+                }
+                if (total >= offset && page.size() < limit) {
+                    page.add(new CellChange(row + 1, column + 1, changedFields(left, right)));
+                }
+                total++;
+            }
+        }
+        return new CellComparison(total, offset, offset <= total && page.size() < total - offset, List.copyOf(page));
+    }
+
+    public record CellComparison(int total, int offset, boolean hasMore, List<CellChange> cells) { }
+    public record CellChange(int row, int column, Map<String, CellValueChange> properties) { }
+    public record CellValueChange(String before, String after) { }
+
+    private static Value cellSnapshot(Row row, Integer column, SpreadsheetDocument document, int[] visited) {
+        Cell cell = row == null ? null : row.getCells().get(column);
+        return cell == null ? null : encode(cell, document, 0, visited);
+    }
+
+    private static Map<String, CellValueChange> changedFields(Value left, Value right) {
+        var before = left == null ? Map.<String, Value>of() : left.fields;
+        var after = right == null ? Map.<String, Value>of() : right.fields;
+        Set<String> fields = new TreeSet<>(before.keySet());
+        fields.addAll(after.keySet());
+        var changes = new LinkedHashMap<String, CellValueChange>();
+        for (String field : fields) {
+            Value oldValue = before.get(field);
+            Value newValue = after.get(field);
+            if (!same(oldValue, newValue)) {
+                changes.put(field, new CellValueChange(summary(oldValue), summary(newValue)));
+            }
+        }
+        if (left == null || right == null) {
+            changes.put("presence", new CellValueChange(left == null ? "absent" : "present",
+                    right == null ? "absent" : "present"));
+        }
+        return Collections.unmodifiableMap(changes);
+    }
+
+    /** Whole-document modes rebuild from source snapshots; callers must confirm replacing manual edits. */
+    public record ModeResult(Analysis analysis,Map<String,String> decisions) {}
+    public static ModeResult applyMode(SpreadsheetDocument ancestor,SpreadsheetDocument main,SpreadsheetDocument other,String mode){
+        if(mode==null||!Set.of("MAIN","OTHER","PRIORITY_MAIN","PRIORITY_OTHER").contains(mode))throw new IllegalArgumentException("Unknown spreadsheet merge mode");
+        boolean priority=mode.startsWith("PRIORITY_");String side=mode.endsWith("OTHER")?"OTHER":"MAIN";
+        var automatic=analyze(ancestor,main,other,main,Map.of(),priority);
+        var decisions=new TreeMap<String,String>();
+        for(var d:automatic.differences())if(d.conflict()&&(!priority||!d.path().equals("/structure")))decisions.put(d.id(),side);
+        var current=priority?automatic.result():side.equals("MAIN")?main:other;
+        var result=analyze(ancestor,main,other,current,decisions,false,priority?decisions.keySet():Set.of());
+        return new ModeResult(result,Map.copyOf(decisions));
+    }
     private static void retainReferencedBands(Value document,Value... sources){
         var refs=new HashSet<String>();collectBandRefs(document,refs);if(refs.isEmpty())return;
         var bands=document.fields.computeIfAbsent("allColumns",k->new Value("map"));

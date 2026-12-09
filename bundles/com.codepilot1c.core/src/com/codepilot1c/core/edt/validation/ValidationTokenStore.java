@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 
 import com.codepilot1c.core.edt.metadata.MetadataOperationCode;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
@@ -32,7 +33,7 @@ public class ValidationTokenStore {
 
     private static final ValidationTokenStore INSTANCE = new ValidationTokenStore();
 
-    private final Gson gson = new Gson();
+    private final Gson gson = new GsonBuilder().serializeNulls().create();
     private final ConcurrentHashMap<String, TokenEntry> tokens = new ConcurrentHashMap<>();
     private final LongSupplier nowEpochMs;
 

@@ -38,6 +38,7 @@ import com.codepilot1c.core.agent.profiles.DynamicToolCapability;
 import com.codepilot1c.core.agent.profiles.GsdDiscussProfile;
 import com.codepilot1c.core.agent.profiles.GsdExecuteProfile;
 import com.codepilot1c.core.agent.profiles.GsdShipProfile;
+import com.codepilot1c.core.gsd.GsdFeatureGate;
 import com.codepilot1c.core.agent.profiles.PlanAgentProfile;
 import com.codepilot1c.core.agent.profiles.ExploreAgentProfile;
 import com.codepilot1c.core.agent.prompts.AgentPromptTemplates;
@@ -345,6 +346,12 @@ public class ChatViewPermissionGateTest {
         assertEquals(AgentCapability.MUTATING, decision.context().delegationCeiling());
         ToolResult result = executeDecision(registry, call, decision);
         assertFalse(result.isSuccess());
+        if (!GsdFeatureGate.getInstance().isPlatformSupported()) {
+            assertEquals("unsupported", result.getStructuredString("error_code")); //$NON-NLS-1$ //$NON-NLS-2$
+            result = new WriteTool().execute(Map.of(
+                    "path", "src/Main.bsl", "content", "x", "overwrite", true), decision.context()).join(); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$ //$NON-NLS-5$
+            assertFalse(result.isSuccess());
+        }
         assertTrue(result.getErrorMessage().contains(
                 "GSD Ship may write only canonical release-artifact paths")); //$NON-NLS-1$
     }
@@ -368,7 +375,7 @@ public class ChatViewPermissionGateTest {
         assertEquals(ChatToolGate.Action.EXECUTE, localDecision.action());
         assertEquals(PlanAgentProfile.ID, localDecision.context().parentProfileId());
         ToolResult disabledProbe = executeDecision(registry, localExec, localDecision);
-        assertEquals("probe_disabled", //$NON-NLS-1$
+        assertEquals(disabledProbe.getErrorMessage(), "probe_disabled", //$NON-NLS-1$
                 disabledProbe.getStructuredString("error_code")); //$NON-NLS-1$
 
         ToolCall sensitive = call("get_infobase_credentials", "{}"); //$NON-NLS-1$ //$NON-NLS-2$

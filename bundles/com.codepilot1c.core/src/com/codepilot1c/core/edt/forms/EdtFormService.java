@@ -1,5 +1,7 @@
 package com.codepilot1c.core.edt.forms;
 
+import java.util.Map;
+
 import com.codepilot1c.core.edt.metadata.EdtMetadataService;
 
 /**
@@ -19,6 +21,11 @@ public class EdtFormService {
 
     public CreateFormResult createForm(CreateFormRequest request) {
         return metadataService.createForm(request);
+    }
+
+    public Map<String, Object> copyManagedForm(String project, String source, String targetOwner,
+            String name, String plan, boolean allowSupportedObjectEdit) {
+        return metadataService.copyManagedForm(project, source, targetOwner, name, plan, allowSupportedObjectEdit);
     }
 
     public UpdateFormModelResult updateFormModel(UpdateFormModelRequest request) {

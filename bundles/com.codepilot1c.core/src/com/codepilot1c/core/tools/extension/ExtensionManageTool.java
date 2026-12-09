@@ -81,7 +81,7 @@ public class ExtensionManageTool extends AbstractTool {
                 },
                 "version": {
                   "type": "string",
-                  "description": "(create) Platform version"
+                  "description": "Platform series such as 8.3.27 or installed build such as 8.3.27.2342. EDT stores the series. Defaults to the base project series."
                 },
                 "configuration_name": {
                   "type": "string",
@@ -93,11 +93,11 @@ public class ExtensionManageTool extends AbstractTool {
                 },
                 "compatibility_mode": {
                   "type": "string",
-                  "description": "(create) Compatibility mode"
+                  "description": "(create) Extension compatibility mode, such as 8.3.24. Defaults to the base configuration compatibility mode within the selected platform version."
                 },
                 "source_object_fqn": {
                   "type": "string",
-                  "description": "(adopt/set_state) FQN of the existing object in the base configuration, for example Catalog.Items."
+                  "description": "(adopt/set_state) FQN of the existing object in the base configuration, for example Catalog.Items. To adopt a managed-form attribute use Document.Request.Form.DocumentForm.FormAttribute.Object."
                 },
                 "update_if_exists": {
                   "type": "boolean",
@@ -233,11 +233,11 @@ public class ExtensionManageTool extends AbstractTool {
         Boolean updateIfExists = asOptionalBoolean(p.get("update_if_exists")); //$NON-NLS-1$
         String validationToken = asString(p.get("validation_token")); //$NON-NLS-1$
 
-        validationService.normalizeExtensionAdoptPayload(
+        Map<String, Object> normalized = validationService.normalizeExtensionAdoptPayload(
                 project, extensionProject, baseProject, sourceObjectFqn, updateIfExists);
 
         Map<String, Object> v = validationService.consumeToken(
-                validationToken, ValidationOperation.EXTENSION_ADOPT_OBJECT, project);
+                validationToken, ValidationOperation.EXTENSION_ADOPT_OBJECT, project, normalized);
 
         ExtensionAdoptObjectRequest request = new ExtensionAdoptObjectRequest(
                 asString(v.get("base_project")), //$NON-NLS-1$

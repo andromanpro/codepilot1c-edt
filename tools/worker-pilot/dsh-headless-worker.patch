@@ -1,0 +1,209 @@
+--- a/dsh-headless/lib/index.js
++++ b/dsh_headless_worker.mjs
+@@ -1,12 +1,14 @@
+-import { n as projectJsonRun, t as boundJsonLine } from "./json-stream-BA-F3lfb.js";
++/* SPDX-License-Identifier: MIT
++ * Derived from @deepseek-ai/dsh-headless 0.2.0-rc.2 under its MIT license.
++ * Original SHA256 31a4caa307b6a3bc0133e01d765c9449ff808725058639e32ebf0d020524e267.
++ * Reviewed job-only hook is maintained in dsh-headless-worker.patch.
++ */
+ import { randomUUID } from "node:crypto";
+-import z from "@deepseek-ai/schemastery";
+-import { brandString } from "@deepseek-ai/dsh-brand";
+-import { installModelSelection } from "@deepseek-ai/dsh-agent";
+-import { createUserMessage } from "@deepseek-ai/dsh-llm";
+-import { assertNever } from "@deepseek-ai/dsh-util-values";
+-import { SessionSeq } from "@deepseek-ai/dsh-session";
+-import { SessionQueryError } from "@deepseek-ai/dsh-session-query";
++import { appendFileSync, writeFileSync, renameSync } from "node:fs";
++import { join } from "node:path";
++import { z, brandString, installModelSelection, createUserMessage, assertNever, SessionSeq, SessionQueryError,
++    projectJsonRun, boundJsonLine } from "./sdk-imports.mjs";
++import { JobBinding, WorkerFailure, requireCondition } from "./dsh_job_binding.mjs";
+ //#region lib/types/runner-internals.js
+ /**
+ * Process streams the runner reads and writes, kept out of the package entry so
+@@ -104,9 +106,8 @@
+ 	"sessions"
+ ];
+ const Config = z.object({
+-	task: z.string(),
+-	sessionId: z.string(),
+-	json: z.boolean()
++	jobBootstrap: z.string().required(),
++	json: z.boolean().default(true)
+ });
+ /** Aggregate the last assistant text and turn outcome in one owned interval. */
+ function summarize(session, firstSeq) {
+@@ -276,7 +277,7 @@
+ }
+ /** Report an unexpected direct-driver failure and request a failing exit. */
+ function fail(io, error, json) {
+-	const message = error instanceof Error ? error.message : String(error);
++	const message = error instanceof WorkerFailure ? error.code : "WORKER_EXECUTION_FAILED";
+ 	if (json) io.stdout.write(`${boundJsonLine({
+ 		type: "error",
+ 		message
+@@ -291,61 +292,101 @@
+ * @param io - process-facing effects.
+ */
+ async function run(ctx, config, io) {
+-	await ctx.get("loader")?.await();
+-	const agents = ctx.get("agents");
+-	const defaultModel = ctx.get("agentDefaultModel");
+-	const sessions = ctx.get("sessions");
+-	if (agents === void 0 || defaultModel === void 0 || sessions === void 0) return;
+-	if (config.sessionId !== void 0 && config.sessionId.trim() === "") throw new Error("headless-runner: sessionId must not be blank");
+-	const task = config.task === void 0 || config.task === "-" ? await internals.readStdin() : config.task;
+-	if (task.trim() === "") throw new Error("a task is required, for example: dsh --profile headless \"run the tests\"");
+-	const selection = defaultModel.currentSelection();
+-	const agentOptions = {
+-		provider: selection.provider,
+-		model: selection.model
+-	};
+-	const setup = (agentCtx) => {
+-		installModelSelection(agentCtx, {
+-			current: selection,
+-			assembled: void 0
+-		});
+-	};
+-	const sessionId = brandString(config.sessionId ?? `session-${randomUUID()}`);
+-	const fs = ctx.get("fs");
+-	const cwd = fs === void 0 ? process.cwd() : fs.processPath(await fs.resolve("."));
+-	const agent = config.sessionId === void 0 ? (await agents.create({
+-		sessionId,
+-		meta: { cwd },
+-		agentOptions,
+-		setup
+-	})).agent : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd);
+-	await agent.whenIdle();
+-	if (config.sessionId !== void 0) assertAdoptable(agent.session.header, liveEvents(agent.session), sessionId, cwd);
+-	const firstSeq = agent.session.seq;
+-	const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd }) : void 0;
+-	const stopReasoning = projection === void 0 ? streamReasoning(ctx, agent, io.stderr) : void 0;
+-	try {
+-		try {
+-			agent.followup(createUserMessage({
+-				content: [{
+-					type: "text",
+-					text: task
+-				}],
+-				source: { kind: "user" }
+-			}));
+-			await agent.whenIdle();
+-		} finally {
+-			stopReasoning?.();
+-		}
+-		await sessions.flush(agent.session);
+-		const outcome = summarize(agent.session, firstSeq);
+-		if (projection === void 0) io.stdout.write(outcome.text + "\n");
+-		else projection.finish(outcome.text);
+-		if (outcome.reason?.kind === "error") io.stderr.write(`dsh: ${outcome.reason.error.code}: ${outcome.reason.error.message}\n`);
+-		io.exit(outcome.reason?.kind === "completed" ? 0 : 1);
+-	} finally {
+-		projection?.dispose();
+-	}
++    await ctx.get("loader")?.await();
++    const agents = ctx.get("agents");
++    const sessions = ctx.get("sessions");
++    const defaultModel = ctx.get("agentDefaultModel");
++    requireCondition(agents && sessions && defaultModel, "DSH_SERVICES_UNAVAILABLE");
++    let binding;
++    const record = event => {
++        requireCondition(binding.safeText(JSON.stringify(event)), "PRIVATE_VALUE_IN_CONTROLLER_EVENT");
++        appendFileSync(join(binding.outputDirectory, "controller-journal.ndjson"), JSON.stringify(event) + "\n");
++    };
++    binding = await (io.openBinding ?? JobBinding.open)(config.jobBootstrap, { event: record });
++    writeFileSync(join(binding.outputDirectory, "controller-journal.ndjson"), "", { flag: "wx" });
++    const sessionId = brandString(`session-worker-${randomUUID()}`);
++    const stdin = io.stdin ?? process.stdin;
++    const cancel = () => binding.cancel();
++    stdin.on("end", cancel);
++    stdin.on("error", cancel);
++    stdin.resume();
++    if (stdin.readableEnded) cancel();
++    const timeout = setTimeout(cancel, binding.remainingMilliseconds);
++    timeout.unref?.();
++    let handle;
++    let projection;
++    let outcome = { text: "WORKER_FAILED", reason: { kind: "error" } };
++    let cleanupFailure;
++    let candidate;
++    const result = { schema_version: 1, finalize_acknowledged: false };
++    const safeStdout = { write(value) {
++        requireCondition(binding.safeText(String(value)), "PRIVATE_VALUE_IN_CONTROLLER_OUTPUT");
++        return io.stdout.write(value);
++    } };
++    try {
++        const selection = defaultModel.currentSelection();
++        requireCondition(selection.provider === "zai-coding-plan" && selection.model === "glm-5.3-flash"
++            && selection.reasoningEffort === binding.reasoningEffort, "DSH_MODEL_SELECTION_CHANGED");
++        binding.installRequestBarrier(ctx, sessionId);
++        const fs = ctx.get("fs");
++        const cwd = fs === undefined ? process.cwd() : fs.processPath(await fs.resolve("."));
++        handle = await agents.create({ sessionId, meta: { cwd }, agentOptions: {
++            provider: selection.provider, model: selection.model, reasoningEffort: selection.reasoningEffort
++        }, setup(agentCtx, agent) {
++            installModelSelection(agentCtx, { current: selection, assembled: undefined });
++            return binding.setup(agentCtx, agent);
++        } });
++        await handle.agent.whenIdle();
++        projection = projectJsonRun(ctx, handle.agent, safeStdout, { cwd });
++        const firstSeq = handle.agent.session.seq;
++        if (!binding.cancelled) {
++            handle.agent.followup(createUserMessage({ content: [{ type: "text", text: binding.task }], source: { kind: "user" } }));
++            await handle.agent.whenIdle();
++        }
++        await sessions.flush(handle.agent.session);
++        outcome = summarize(handle.agent.session, firstSeq);
++    } catch (failure) {
++        binding.fail(failure instanceof WorkerFailure ? failure.code : "DSH_WORKER_FAILED");
++    } finally {
++        clearTimeout(timeout);
++        stdin.removeListener("end", cancel);
++        stdin.removeListener("error", cancel);
++        stdin.pause();
++        try {
++            await binding.quiesce();
++            await handle?.dispose();
++        } catch {
++            cleanupFailure = "DSH_DISPOSAL_FAILED";
++            binding.fail(cleanupFailure);
++        }
++        try {
++            candidate = binding.candidate(outcome);
++            await binding.finalize(candidate);
++            result.finalize_acknowledged = binding.acknowledged;
++        } catch {
++            result.failure_code = "FINALIZE_UNACKNOWLEDGED";
++        }
++        try { await binding.close(); }
++        catch { cleanupFailure = "FACADE_CLOSE_FAILED"; }
++        if (binding.failureCode) result.failure_code = binding.failureCode;
++        if (cleanupFailure) result.cleanup_failure = cleanupFailure;
++        if (candidate) {
++            result.candidate_status = candidate.candidate_status;
++            result.termination_reason = candidate.execution_receipt.termination_reason;
++            result.model_steps = candidate.execution_receipt.model_steps;
++            result.model_requests = candidate.execution_receipt.model_requests;
++            result.native_calls = binding.calls;
++        }
++        const temporary = join(binding.outputDirectory, "controller-result.tmp");
++        writeFileSync(temporary, JSON.stringify(result) + "\n", { flag: "wx" });
++        renameSync(temporary, join(binding.outputDirectory, "controller-result.json"));
++        if (projection) {
++            try { projection.finish(candidate?.candidate_text ?? "WORKER_FAILED"); }
++            finally { projection.dispose(); }
++        }
++    }
++    io.exit(result.finalize_acknowledged && !result.failure_code && !result.cleanup_failure ? 0 : 1);
++    return result;
+ }
+ /**
+ * Mount the one-shot direct driver.
+@@ -365,4 +406,4 @@
+ 	});
+ }
+ //#endregion
+-export { Config, apply, inject, name };
++export { Config, apply, inject, name, run };

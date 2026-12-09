@@ -36,21 +36,11 @@ final class EdtNativeCreation {
         if(current==null){throw unavailable("Form creation requires an EDT project transaction",null);}
         IV8Project v8=gateway.getV8ProjectManager().getProject(current);
         if(v8==null){throw unavailable("EDT form project context is not ready",null);}
-        Bundle bundle=Platform.getBundle("com._1c.g5.v8.dt.form");
-        if(bundle==null){throw unavailable("EDT form bundle is unavailable",null);}
-        try {
-            if(bundle.getState()!=Bundle.ACTIVE){bundle.start(Bundle.START_TRANSIENT);}
-            var context=bundle.getBundleContext();
-            var references=context.getServiceReferences(IModelObjectFactory.class,"(service.name=FormModelObjectFactory)");
-            if(references.isEmpty()){throw unavailable("EDT FormModelObjectFactory is unavailable",null);}
-            var reference=references.iterator().next();IModelObjectFactory factory=context.getService(reference);
-            try {
-                if(factory==null){throw unavailable("EDT form factory stopped",null);}
-                T created=factory.create(type,owner,v8.getVersion());
-                if(created==null){throw unavailable("EDT form factory declined "+type.getName(),null);}
-                return created;
-            } finally {context.ungetService(reference);}
-        } catch(org.osgi.framework.BundleException | org.osgi.framework.InvalidSyntaxException error){throw unavailable("Cannot resolve EDT form initialization",error);}
+        T created = gateway.createFormModelObject(type, owner, v8.getVersion());
+        if (created == null) {
+            throw unavailable("EDT form factory declined " + type.getName(), null);
+        }
+        return created;
     }
     void fillReferences(EObject object) { factories.get().fillDefaultReferences(object); }
     static IModelObjectFactory platformFactory() {

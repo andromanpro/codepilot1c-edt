@@ -29,7 +29,7 @@ import com.codepilot1c.core.tools.ToolResult;
 /**
  * Tool for rendering a print template (макет) layout from section-based JSON.
  * This is a full-layout replacement — model generates sections with data bindings,
- * renderer handles formatting and serialization to binary MOXCEL .mxl format.
+ * renderer handles formatting and serialization to the EDT spreadsheet resource.
  */
 @ToolMeta(name = "render_template", category = "metadata", mutating = true,
         requiresValidationToken = true, tags = {"workspace", "edt"})

@@ -44,6 +44,30 @@ public class InfobaseProvisionServiceTest {
         Path db=Path.of((String)args.get("database_path"));Files.createDirectory(db);Files.writeString(db.resolve("1Cv8.1CD"),"old");
         try {service.preview(args);fail();}catch(IllegalArgumentException expected){}assertTrue(gateway.calls.isEmpty());
     }
+    @Test public void createFailureWithoutNativeOutputAllowsTheSameApprovedRequestToRetry() throws Exception {
+        Path db = Path.of((String) args.get("database_path"));
+        approve();
+        gateway.createFailure = "before_output";
+        var progress = new ArrayList<Map<String, Object>>();
+        assertThrows(IllegalStateException.class, () -> service.run(args, progress::add));
+        assertFalse(Files.exists(db));
+        assertEquals(true, progress.get(progress.size() - 1).get("create_retryable"));
+        gateway.createFailure = null;
+        assertEquals("completed", service.run(args, step -> {}).get("status"));
+        assertEquals("created", Files.readString(db.resolve("1Cv8.1CD")));
+    }
+    @Test public void retainedNativeOutputPreventsAnAutomaticRetry() throws Exception {
+        Path db = Path.of((String) args.get("database_path"));
+        approve();
+        gateway.createFailure = "after_output";
+        var progress = new ArrayList<Map<String, Object>>();
+        assertThrows(IllegalStateException.class, () -> service.run(args, progress::add));
+        assertEquals(false, progress.get(progress.size() - 1).get("create_retryable"));
+        assertEquals("partial", Files.readString(db.resolve("1Cv8.1CD")));
+        assertThrows(IllegalArgumentException.class, () -> service.run(args, step -> {}));
+        assertEquals("partial", Files.readString(db.resolve("1Cv8.1CD")));
+        assertEquals(List.of("create"), gateway.calls);
+    }
     @Test public void backupFailurePreventsRestore() throws Exception {
         Path db=Path.of((String)args.get("database_path"));Files.createDirectory(db);Files.writeString(db.resolve("1Cv8.1CD"),"old");
         Path dt=temp.newFile("source.dt").toPath();Files.writeString(dt,"new");args.put("dt_path",dt.toString());args.put("restore_existing",true);gateway.failBackup=true;approve();
@@ -89,6 +113,7 @@ public class InfobaseProvisionServiceTest {
         @Override public void restoredAccess(com._1c.g5.v8.dt.platform.services.model.InfobaseReference ref,String login,String password) {}
         final Path root;final List<String> calls=new ArrayList<>();boolean failBackup,failVerify,selectedRuntime;
         Path changeDtDuringBackup;
+        String createFailure;
         String backupUser,backupPassword,restoreUser,verifyUser,boundUser,boundPassword;
         Fake(Path root){this.root=root;}
         @Override public IProject project(String name){return null;}
@@ -102,7 +127,18 @@ public class InfobaseProvisionServiceTest {
         @Override public Map<String,Object> primaryIdentity(String n){return Map.of("present",false);}
         @Override public void checkPrimary(String p,Path path,boolean primary,boolean replace){}
         @Override public void requireFull(InfobaseReference ref){calls.add("require-full");}
-        @Override public void create(ThickClientInfo info,InfobaseReference ref)throws Exception{calls.add("create");Files.writeString(Path.of(ref.getConnectionString().asConnectionString().split("\"")[1]).resolve("1Cv8.1CD"),"created");}
+        @Override public void create(ThickClientInfo info, InfobaseReference ref) throws Exception {
+            calls.add("create");
+            Path directory = Path.of(ref.getConnectionString().asConnectionString().split("\"")[1]);
+            if ("before_output".equals(createFailure)) throw new IllegalStateException("Create failed before output");
+            Files.createDirectory(directory);
+            Path file = directory.resolve("1Cv8.1CD");
+            if ("after_output".equals(createFailure)) {
+                Files.writeString(file, "partial");
+                throw new IllegalStateException("Create failed after output");
+            }
+            Files.writeString(file, "created");
+        }
         @Override public void restore(ThickClientInfo i,InfobaseReference r,Path dt,RuntimeExecutionArguments a){calls.add("restore");restoreUser=a.getUsername();}
         @Override public void disconnectBeforeRestore(String p,InfobaseReference r){calls.add("disconnect");}
         @Override public void dump(ThickClientInfo i,InfobaseReference r,Path dt,RuntimeExecutionArguments a)throws Exception{calls.add("backup");backupUser=a.getUsername();backupPassword=a.getPassword();if(failBackup)throw new IllegalStateException("backup failed");Files.writeString(dt,"backup");if(changeDtDuringBackup!=null)Files.writeString(changeDtDuringBackup,"unapproved replacement");}

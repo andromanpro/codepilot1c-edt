@@ -3,6 +3,8 @@ package com.codepilot1c.core.internal;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
@@ -11,13 +13,247 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.lang.reflect.Proxy;
 
 import org.junit.Test;
 
 import org.eclipse.equinox.app.IApplication;
 import org.eclipse.equinox.app.IApplicationContext;
+import com.codepilot1c.core.mcp.host.IMcpHostServer;
+import com.codepilot1c.core.mcp.host.McpHostManager;
+import com.codepilot1c.core.mcp.host.McpHostConfig;
+import com.codepilot1c.core.mcp.host.McpHostConfigStore;
+import com._1c.g5.v8.dt.core.platform.IWorkspaceOrchestrator;
 
 public class HeadlessApplicationTest {
+
+    @Test
+    public void stopsNativeWorkspaceAfterHostAndOnlyOnce() throws Exception {
+        java.util.List<String> order = new java.util.ArrayList<>();
+        var host = lease(() -> order.add("host"));
+        var coordinator = new CoreHeadlessApplicationCoordinator(new CountDownLatch(1),
+                () -> { }, () -> host, () -> order.add("workspace"));
+        coordinator.start();
+        coordinator.stop();
+        coordinator.stop();
+        assertEquals(java.util.List.of("host", "workspace"), order);
+    }
+
+    @Test
+    public void retriesNativeWorkspaceCleanupAndPreservesFailure() throws Exception {
+        AtomicInteger hostCloses = new AtomicInteger();
+        AtomicInteger workspaceCloses = new AtomicInteger();
+        var host = lease(hostCloses::incrementAndGet);
+        var coordinator = new CoreHeadlessApplicationCoordinator(new CountDownLatch(1),
+                () -> { }, () -> host, () -> {
+                    if (workspaceCloses.incrementAndGet() == 1) throw new IllegalStateException("workspace stop failed");
+                });
+        coordinator.start();
+        RuntimeException original = assertThrows(RuntimeException.class, coordinator::stop);
+        assertSame(original, assertThrows(RuntimeException.class, coordinator::stop));
+        assertSame(original, assertThrows(RuntimeException.class, coordinator::stop));
+        assertEquals(1, hostCloses.get());
+        assertEquals(2, workspaceCloses.get());
+    }
+
+    @Test
+    public void stopsInitializedWorkspaceWhenHostStartupFails() {
+        AtomicInteger workspaceCloses = new AtomicInteger();
+        var coordinator = new CoreHeadlessApplicationCoordinator(new CountDownLatch(1),
+                () -> { }, () -> { throw new IllegalStateException("host startup failed"); },
+                workspaceCloses::incrementAndGet);
+        assertThrows(IllegalStateException.class, coordinator::start);
+        coordinator.stop();
+        assertEquals(1, workspaceCloses.get());
+    }
+
+    @Test
+    public void nativeWorkspaceShutdownUsesEdtLifecycleAndWaitsForWorker() {
+        java.util.List<String> order = new java.util.ArrayList<>();
+        org.eclipse.core.resources.IProject project = (org.eclipse.core.resources.IProject) Proxy.newProxyInstance(
+                org.eclipse.core.resources.IProject.class.getClassLoader(),
+                new Class<?>[] {org.eclipse.core.resources.IProject.class},
+                (proxy, method, arguments) -> null);
+        IWorkspaceOrchestrator orchestrator = (IWorkspaceOrchestrator) Proxy.newProxyInstance(
+                IWorkspaceOrchestrator.class.getClassLoader(), new Class<?>[] {IWorkspaceOrchestrator.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("stopWorkspaceProjects")) {
+                        order.add("workspace");
+                        @SuppressWarnings("unchecked")
+                        var requests = (java.util.List<com._1c.g5.v8.dt.core.lifecycle.WorkspaceProjectStopRequest>) arguments[0];
+                        assertEquals(1, requests.size());
+                        assertSame(project, requests.get(0).getWorkspaceProject());
+                        assertEquals(com._1c.g5.v8.dt.core.lifecycle.ProjectStopType.IDE_SHUTDOWN,
+                                requests.get(0).getStopType());
+                    }
+                    return null;
+                });
+        new HeadlessWorkspaceShutdown(() -> order.add("worker"), () -> order.add("synchronization"),
+                () -> new org.eclipse.core.resources.IProject[] {project},
+                () -> orchestrator).run();
+        assertEquals(java.util.List.of("worker", "synchronization", "workspace"), order);
+    }
+
+    @Test
+    public void cleanupFailurePreservesOriginalErrorAndRestoresSignal() {
+        String previousHeadless = System.getProperty(HeadlessModeSignal.HEADLESS_PROPERTY);
+        String previousApplication = System.getProperty(HeadlessModeSignal.ECLIPSE_APPLICATION_PROPERTY);
+        IllegalStateException original = new IllegalStateException("start failed");
+        IllegalStateException cleanup = new IllegalStateException("cleanup failed");
+        HeadlessApplicationCoordinator coordinator = new HeadlessApplicationCoordinator() {
+            @Override public void start() { throw original; }
+            @Override public void awaitStop() { }
+            @Override public void stop() { throw cleanup; }
+        };
+        try {
+            Exception thrown = assertThrows(IllegalStateException.class,
+                    () -> new HeadlessApplication(coordinator).start(null));
+            assertSame(original, thrown);
+            assertEquals(1, thrown.getSuppressed().length);
+            assertSame(cleanup, thrown.getSuppressed()[0]);
+            assertEquals(previousHeadless, System.getProperty(HeadlessModeSignal.HEADLESS_PROPERTY));
+            assertEquals(previousApplication, System.getProperty(HeadlessModeSignal.ECLIPSE_APPLICATION_PROPERTY));
+        } finally {
+            restoreProperty(HeadlessModeSignal.HEADLESS_PROPERTY, previousHeadless);
+            restoreProperty(HeadlessModeSignal.ECLIPSE_APPLICATION_PROPERTY, previousApplication);
+        }
+    }
+
+    @Test
+    public void hostCleanupFailureReleasesWaiterAndRemainsVisible() throws Exception {
+        IllegalStateException cleanup = new IllegalStateException("host stop failed");
+        McpHostManager.ApplicationHostLease lease = lease(() -> { throw cleanup; });
+        CoreHeadlessApplicationCoordinator coordinator = new CoreHeadlessApplicationCoordinator(
+                new CountDownLatch(1), () -> { }, () -> lease);
+        coordinator.start();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(1);
+        Thread waiter = new Thread(() -> {
+            try { coordinator.awaitStop(); } catch (Throwable e) { failure.set(e); }
+            finally { done.countDown(); }
+        });
+        waiter.start();
+        try {
+            RuntimeException thrown = assertThrows(RuntimeException.class, coordinator::stop);
+            assertTrue(done.await(2, TimeUnit.SECONDS));
+            assertSame(thrown, failure.get());
+            assertSame(cleanup, thrown.getCause());
+        } finally {
+            waiter.interrupt();
+            waiter.join(2000);
+        }
+    }
+
+    @Test
+    public void concurrentStopsWaitForTheActualHostCleanup() throws Exception {
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicInteger closes = new AtomicInteger();
+        McpHostManager.ApplicationHostLease lease = lease(() -> {
+            closes.incrementAndGet();
+            closing.countDown();
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test close timed out");
+            } catch (InterruptedException e) { throw new IllegalStateException(e); }
+        });
+        CoreHeadlessApplicationCoordinator coordinator = new CoreHeadlessApplicationCoordinator(
+                new CountDownLatch(1), () -> { }, () -> lease);
+        coordinator.start();
+        Thread waiter = new Thread(() -> {
+            try { coordinator.awaitStop(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            finally { done.countDown(); }
+        });
+        Thread first = new Thread(coordinator::stop);
+        Thread second = new Thread(coordinator::stop);
+        waiter.start();
+        first.start();
+        try {
+            assertTrue(closing.await(2, TimeUnit.SECONDS));
+            second.start();
+            assertFalse(done.await(200, TimeUnit.MILLISECONDS));
+        } finally {
+            release.countDown();
+            first.join(2000);
+            second.join(2000);
+            waiter.join(2000);
+        }
+        assertEquals(0, done.getCount());
+        assertEquals(1, closes.get());
+        assertFalse(first.isAlive());
+        assertFalse(second.isAlive());
+    }
+
+    @Test
+    public void stoppedCoordinatorCannotStartAnotherHost() {
+        AtomicInteger starts = new AtomicInteger();
+        CoreHeadlessApplicationCoordinator coordinator = new CoreHeadlessApplicationCoordinator(
+                new CountDownLatch(1), () -> { }, () -> { starts.incrementAndGet(); return null; });
+        coordinator.stop();
+        assertThrows(IllegalStateException.class, coordinator::start);
+        assertEquals(0, starts.get());
+    }
+
+    private static McpHostManager.ApplicationHostLease lease(Runnable close) throws Exception {
+        McpHostManager manager = new McpHostManager();
+        IMcpHostServer server = (IMcpHostServer) Proxy.newProxyInstance(
+                IMcpHostServer.class.getClassLoader(), new Class<?>[] {IMcpHostServer.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("stop")) close.run();
+                    return method.getReturnType() == boolean.class ? Boolean.TRUE : null;
+                });
+        var field = McpHostManager.class.getDeclaredField("server");
+        field.setAccessible(true);
+        field.set(manager, server);
+        var constructor = McpHostManager.ApplicationHostLease.class.getDeclaredConstructor(
+                McpHostManager.class, IMcpHostServer.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(manager, server);
+    }
+
+    @Test
+    public void applicationLeaseRetriesFailedCleanupAndThenClosesOnce() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        McpHostManager.ApplicationHostLease lease = lease(() -> {
+            if (attempts.incrementAndGet() == 1) throw new IllegalStateException("first cleanup failed");
+        });
+        assertThrows(IllegalStateException.class, lease::close);
+        lease.close();
+        lease.close();
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    public void managerPreservesStartupFailureWhenCleanupThrowsError() throws Exception {
+        LinkageError startup = new LinkageError("startup failed");
+        AssertionError cleanup = new AssertionError("cleanup failed");
+        McpHostManager manager = new McpHostManager();
+        IMcpHostServer server = (IMcpHostServer) Proxy.newProxyInstance(
+                IMcpHostServer.class.getClassLoader(), new Class<?>[] {IMcpHostServer.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("start")) throw startup;
+                    if (method.getName().equals("stop")) throw cleanup;
+                    return null;
+                });
+        var serverField = McpHostManager.class.getDeclaredField("server");
+        serverField.setAccessible(true);
+        serverField.set(manager, server);
+        var storeField = McpHostConfigStore.class.getDeclaredField("instance");
+        storeField.setAccessible(true);
+        Object previousStore = storeField.get(null);
+        try {
+            storeField.set(null, new McpHostConfigStore() {
+                @Override public McpHostConfig load() { return McpHostConfig.defaults(); }
+            });
+            assertSame(startup, assertThrows(LinkageError.class, manager::startForApplication));
+            assertEquals(1, startup.getSuppressed().length);
+            assertSame(cleanup, startup.getSuppressed()[0]);
+            assertNull(serverField.get(manager));
+        } finally {
+            storeField.set(null, previousStore);
+        }
+    }
 
     @Test
     public void startSetsSignalBlocksAndStopsThroughInjectedCoordinator() throws Exception {

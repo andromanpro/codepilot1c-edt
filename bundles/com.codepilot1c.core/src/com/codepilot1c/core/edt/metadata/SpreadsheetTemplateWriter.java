@@ -7,7 +7,9 @@
 package com.codepilot1c.core.edt.metadata;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import org.eclipse.emf.common.util.EList;
@@ -113,6 +115,7 @@ public final class SpreadsheetTemplateWriter
     private static final String KEY_ROW = "row"; //$NON-NLS-1$
     private static final String KEY_COL = "col"; //$NON-NLS-1$
     private static final String KEY_TEXT = "text"; //$NON-NLS-1$
+    private static final String KEY_TEXT_BY_LANGUAGE = "text_by_language"; //$NON-NLS-1$
     private static final String KEY_PARAMETER = "parameter"; //$NON-NLS-1$
     private static final String KEY_REPLACE = "replace"; //$NON-NLS-1$
     private static final String KEY_BOLD = "bold"; //$NON-NLS-1$
@@ -154,13 +157,8 @@ public final class SpreadsheetTemplateWriter
     private static final String ERR_CELL = "A cell ("; //$NON-NLS-1$
 
     /**
-     * Language key for a cell's text {@link LocalString}. The v1 {@code template} payload carries no
-     * per-cell language, so text is stored under the platform's language-neutral key {@code "#"}
-     * ({@code SheetFactory.DEFAULT_LANGUAGE}). The moxel text reader ({@code SheetAccessor.getString})
-     * resolves a cell string as {@code content.get(currentLanguage)}, then falls back to
-     * {@code content.get("#")} and only then to the empty string - so a neutral {@code "#"} entry renders
-     * for EVERY viewing language, whereas text stored under the empty key {@code ""} is never read (the
-     * cell would flush to the {@code .mxlx} yet show blank in the editor and in a screenshot render).
+     * Language-neutral fallback used by the EDT editor. A text cell also needs the document's
+     * default language when a 1C platform artifact is generated from the model.
      */
     private static final String NEUTRAL_LANGUAGE_KEY = "#"; //$NON-NLS-1$
 
@@ -269,9 +267,11 @@ public final class SpreadsheetTemplateWriter
         // cell). Only acts on an empty pool, so it never shifts existing formatIndex references.
         ensureBaseFormat(document);
 
+        var languages = document.getLanguageSettings();
+        String defaultLanguage = languages == null ? null : languages.getDefaultLanguage();
         for (CellPlan cell : plan.cells)
         {
-            applyCell(document, cell);
+            applyCell(document, cell, defaultLanguage);
         }
         for (MergePlan merge : plan.merges)
         {
@@ -304,7 +304,7 @@ public final class SpreadsheetTemplateWriter
      * fill. A parameter cell is marked with {@link FillType#PARAMETER} on its format (what makes EDT
      * substitute the parameter instead of rendering empty text).
      */
-    private static void applyCell(SpreadsheetDocument document, CellPlan plan)
+    private static void applyCell(SpreadsheetDocument document, CellPlan plan, String defaultLanguage)
     {
         Row row = getOrCreateRow(document, plan.row);
         boolean mergeExisting = !plan.replace && row.getCells().containsKey(Integer.valueOf(plan.col));
@@ -317,15 +317,16 @@ public final class SpreadsheetTemplateWriter
             cell.setFormatIndex(0);
         }
 
-        applyCellContent(cell, plan);
+        applyCellContent(cell, plan, defaultLanguage);
         applyCellFormat(document, cell, plan, mergeExisting);
     }
 
     /**
      * Sets the cell's content: its report parameter name, or its literal text as a {@link LocalString}
-     * keyed by the neutral language code. Empty strings clear the named content; omitted keys keep it.
+     * keyed by the document's default language with a neutral fallback.
+     * Empty strings clear the named content. Omitted keys keep it.
      */
-    private static void applyCellContent(Cell cell, CellPlan plan)
+    private static void applyCellContent(Cell cell, CellPlan plan, String defaultLanguage)
     {
         if (plan.parameterPresent)
         {
@@ -341,9 +342,22 @@ public final class SpreadsheetTemplateWriter
             if (plan.text != null)
             {
                 text = ContentFactory.eINSTANCE.createLocalString();
+                if (defaultLanguage != null && !defaultLanguage.isBlank()
+                        && !NEUTRAL_LANGUAGE_KEY.equals(defaultLanguage))
+                {
+                    text.getContent().put(defaultLanguage, plan.text);
+                }
                 text.getContent().put(NEUTRAL_LANGUAGE_KEY, plan.text);
                 cell.setParameter(null);
             }
+            cell.setText(text);
+        }
+        if (!plan.textByLanguage.isEmpty())
+        {
+            LocalString current = cell.getText();
+            LocalString text = current == null ? ContentFactory.eINSTANCE.createLocalString() : EcoreUtil.copy(current);
+            text.getContent().putAll(plan.textByLanguage);
+            cell.setParameter(null);
             cell.setText(text);
         }
     }
@@ -367,7 +381,8 @@ public final class SpreadsheetTemplateWriter
         {
             fillType = FillType.PARAMETER;
         }
-        else if (plan.text != null || (plan.parameterPresent && format.getFillType() == FillType.PARAMETER))
+        else if (plan.text != null || ((plan.parameterPresent || !plan.textByLanguage.isEmpty())
+            && format.getFillType() == FillType.PARAMETER))
         {
             fillType = FillType.TEXT;
         }
@@ -861,21 +876,46 @@ public final class SpreadsheetTemplateWriter
                 + "literal text OR a report parameter name."; //$NON-NLS-1$
         }
 
+        Map<String, String> textByLanguage = new LinkedHashMap<>();
+        if (has(entry, KEY_TEXT_BY_LANGUAGE))
+        {
+            if (has(entry, KEY_TEXT) || has(entry, KEY_PARAMETER))
+            {
+                return ERR_CELL + where + ") 'text_by_language' cannot be combined with 'text' or 'parameter'."; //$NON-NLS-1$
+            }
+            JsonElement localized = entry.get(KEY_TEXT_BY_LANGUAGE);
+            if (!localized.isJsonObject() || localized.getAsJsonObject().size() == 0)
+            {
+                return ERR_CELL + where + ") 'text_by_language' must be a nonempty object mapping language codes to text."; //$NON-NLS-1$
+            }
+            for (var translation : localized.getAsJsonObject().entrySet())
+            {
+                JsonElement value = translation.getValue();
+                String language = translation.getKey();
+                if (language.isBlank() || !language.equals(language.strip()) || !value.isJsonPrimitive()
+                    || !value.getAsJsonPrimitive().isString())
+                {
+                    return ERR_CELL + where + ") 'text_by_language' requires nonblank language codes and string values."; //$NON-NLS-1$
+                }
+                textByLanguage.put(language, value.getAsString());
+            }
+        }
+
         CellStyleResult style = parseCellStyle(entry, where);
         if (style.error != null)
         {
             return style.error;
         }
-        if (!has(entry, KEY_TEXT) && !has(entry, KEY_PARAMETER) && !has(entry, KEY_BOLD)
+        if (!has(entry, KEY_TEXT) && !has(entry, KEY_PARAMETER) && textByLanguage.isEmpty() && !has(entry, KEY_BOLD)
             && !has(entry, KEY_WRAP) && !style.hasAnyStyle()
             && !Boolean.TRUE.equals(boolMember(entry, KEY_REPLACE)))
         {
-            return ERR_CELL + where + ") needs at least one of 'text', 'parameter', 'bold', " //$NON-NLS-1$
+            return ERR_CELL + where + ") needs at least one of 'text', 'text_by_language', 'parameter', 'bold', " //$NON-NLS-1$
                 + "'fontSize', 'hAlign', 'vAlign', 'wrap', 'textOrientation', 'autoIndent' or " //$NON-NLS-1$
                 + "'autoMarkIncomplete'."; //$NON-NLS-1$
         }
 
-        plan.cells.add(new CellPlan(row.intValue(), col.intValue(), text, parameter, style, entry));
+        plan.cells.add(new CellPlan(row.intValue(), col.intValue(), text, parameter, textByLanguage, style, entry));
         return null;
     }
 
@@ -1528,6 +1568,7 @@ public final class SpreadsheetTemplateWriter
         final boolean wrapPresent;
         final String text;
         final String parameter;
+        final Map<String, String> textByLanguage;
         final boolean bold;
         final Integer fontSize;
         final HorizontalAlignment hAlign;
@@ -1538,7 +1579,8 @@ public final class SpreadsheetTemplateWriter
         final Integer autoIndent;
         final Boolean autoMarkIncomplete;
 
-        CellPlan(int row, int col, String text, String parameter, CellStyleResult style, JsonObject entry)
+        CellPlan(int row, int col, String text, String parameter, Map<String, String> textByLanguage,
+            CellStyleResult style, JsonObject entry)
         {
             this.row = row;
             this.col = col;
@@ -1549,6 +1591,7 @@ public final class SpreadsheetTemplateWriter
             this.wrapPresent = has(entry, KEY_WRAP);
             this.text = text;
             this.parameter = parameter;
+            this.textByLanguage = textByLanguage;
             this.bold = style.bold;
             this.fontSize = style.fontSize;
             this.hAlign = style.hAlign;

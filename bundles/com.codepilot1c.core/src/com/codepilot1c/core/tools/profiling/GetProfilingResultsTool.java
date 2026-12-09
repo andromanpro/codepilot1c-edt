@@ -39,6 +39,21 @@ public class GetProfilingResultsTool extends AbstractTool {
             {
               "type": "object",
               "properties": {
+                "resultId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Exact native profiling result UUID from attribution.resultId"
+                },
+                "projectName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Only lines whose native EDT project has this exact name"
+                },
+                "baseIdentitySha256": {
+                  "type": "string",
+                  "pattern": "^[a-fA-F0-9]{64}$",
+                  "description": "Exact normalized base fingerprint from attribution.baseIdentitySha256"
+                },
                 "moduleFilter": {
                   "type": "string",
                   "description": "Optional substring filter for module name"
@@ -68,7 +83,8 @@ public class GetProfilingResultsTool extends AbstractTool {
 
     @Override
     public String getDescription() {
-        return "Returns EDT 1C profiling results: modules, lines, calls, timing, and coverage."; //$NON-NLS-1$
+        return "Reads EDT profiling results by native result UUID, exact project and base fingerprint. "
+                + "Each row can identify its project and target type. Total durability belongs to the full native result."; //$NON-NLS-1$
     }
 
     @Override

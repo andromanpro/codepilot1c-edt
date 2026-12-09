@@ -14,6 +14,8 @@ import org.eclipse.core.runtime.IStatus;
 import org.eclipse.core.runtime.Platform;
 import org.eclipse.core.runtime.Plugin;
 import org.eclipse.core.runtime.Status;
+import org.eclipse.emf.common.util.URI;
+import org.eclipse.xtext.resource.IResourceServiceProvider;
 import org.osgi.framework.BundleContext;
 import org.osgi.util.tracker.ServiceTracker;
 
@@ -37,12 +39,22 @@ import com._1c.g5.v8.dt.platform.services.core.runtimes.execution.IRuntimeCompon
 import com._1c.g5.v8.dt.validation.marker.IMarkerManager;
 import com.e1c.g5.dt.applications.IApplicationManager;
 import com.e1c.g5.v8.dt.check.settings.ICheckRepository;
+import com.e1c.g5.v8.dt.check.ICheckScheduler;
 import com.e1c.g5.v8.dt.platform.standaloneserver.wst.core.IStandaloneServerService;
 import com.codepilot1c.core.http.DefaultHttpClientFactory;
 import com.codepilot1c.core.http.HttpClientFactory;
+import com.codepilot1c.core.backend.BackendConfig;
+import com.codepilot1c.core.backend.BackendService;
 import com.codepilot1c.core.edt.runtime.EdtLaunchProcessRegistry;
 import com.codepilot1c.core.logging.VibeLogger;
 import com.codepilot1c.core.mcp.host.McpHostManager;
+import com.codepilot1c.core.mcp.McpServerManager;
+import com.codepilot1c.core.provider.config.DynamicLlmProvider;
+import com.codepilot1c.core.provider.config.LlmProviderConfig;
+import com.codepilot1c.core.provider.config.ProviderType;
+import com.codepilot1c.core.provider.LlmProviderRegistry;
+import com.codepilot1c.core.remote.IRemoteWorkbenchBridge;
+import com.codepilot1c.core.state.VibeStateService;
 import com.codepilot1c.core.tools.workspace.BackgroundJobRegistry;
 
 /**
@@ -57,6 +69,7 @@ public class VibeCorePlugin extends Plugin {
     private static final long EDT_SERVICE_WAIT_STEP_MS = 1000L;
     private static final long EDT_SERVICE_WAIT_TOTAL_MS = 30000L;
     private HttpClientFactory httpClientFactory;
+    private com.codepilot1c.core.jira.TrackerAutomation trackerAutomation;
     private ServiceTracker<IConfigurationProvider, IConfigurationProvider> configurationProviderTracker;
     private ServiceTracker<IBmModelManager, IBmModelManager> bmModelManagerTracker;
     private ServiceTracker<IDtProjectManager, IDtProjectManager> dtProjectManagerTracker;
@@ -70,6 +83,7 @@ public class VibeCorePlugin extends Plugin {
     private ServiceTracker<ITopObjectFqnGenerator, ITopObjectFqnGenerator> topObjectFqnGeneratorTracker;
     private ServiceTracker<IMarkerManager, IMarkerManager> markerManagerTracker;
     private ServiceTracker<ICheckRepository, ICheckRepository> checkRepositoryTracker;
+    private ServiceTracker<ICheckScheduler, ICheckScheduler> checkSchedulerTracker;
     private ServiceTracker<IApplicationManager, IApplicationManager> applicationManagerTracker;
     private ServiceTracker<IInfobaseAssociationManager, IInfobaseAssociationManager> infobaseAssociationManagerTracker;
     private ServiceTracker<IInfobaseAccessManager, IInfobaseAccessManager> infobaseAccessManagerTracker;
@@ -78,12 +92,15 @@ public class VibeCorePlugin extends Plugin {
     private ServiceTracker<IResolvableRuntimeInstallationManager, IResolvableRuntimeInstallationManager> resolvableRuntimeInstallationManagerTracker;
     private ServiceTracker<IImportConfigurationFilesApi, IImportConfigurationFilesApi> importConfigurationFilesApiTracker;
     private ServiceTracker<IStandaloneServerService, IStandaloneServerService> standaloneServerServiceTracker;
+    private ServiceTracker<IRemoteWorkbenchBridge, IRemoteWorkbenchBridge> remoteWorkbenchBridgeTracker;
 
     @Override
     public void start(BundleContext context) throws Exception {
         super.start(context);
         plugin = this;
         logger = Platform.getLog(getClass());
+        com.codepilot1c.core.edt.observability.StandaloneServerHold.installNativeStartGuard();
+        com.codepilot1c.core.tools.AgentWorkerTool.startup();
 
         // Initialize HTTP client factory
         httpClientFactory = new DefaultHttpClientFactory();
@@ -94,10 +111,44 @@ public class VibeCorePlugin extends Plugin {
         vibeLogger.setLogToFile(true);
         vibeLogger.setLogToEclipse(true);
 
-        logInfo("EDT Agent Bridge Core plugin started"); //$NON-NLS-1$
+        logInfo("1C Copilot Core plugin started"); //$NON-NLS-1$
         vibeLogger.info("Core", "VibeLogger initialized. Log file: %s", vibeLogger.getLogFilePath()); //$NON-NLS-1$ //$NON-NLS-2$
 
         WorkspaceProjectBootstrap.importConfiguredProjects();
+
+        // Initialize persistent memory subsystem (contributor pipeline)
+        com.codepilot1c.core.memory.MemoryService.initialize();
+
+        // Initialize LLM providers and set initial state.
+        // If no providers are configured, plugin still starts but shows NOT_CONFIGURED.
+        try {
+            LlmProviderRegistry registry = LlmProviderRegistry.getInstance();
+            registry.initialize();
+            BackendService backendService = BackendService.getInstance();
+            if (backendService.isConfigured()) {
+                initializeLlmProvider(backendService.getApiKey());
+                CompletableFuture.runAsync(backendService::refreshUsage);
+            }
+            var active = registry.getActiveProvider();
+            if (active != null && active.isConfigured()) {
+                VibeStateService.getInstance().setIdle();
+            } else {
+                VibeStateService.getInstance().setNotConfigured(
+                        "No LLM providers configured. Configure one in Preferences or sign in."); //$NON-NLS-1$
+            }
+        } catch (Exception e) {
+            VibeStateService.getInstance().setError(e.getMessage());
+            vibeLogger.error("Core", "Failed to initialize LLM providers", e); //$NON-NLS-1$ //$NON-NLS-2$
+        }
+
+        // Start enabled MCP servers asynchronously
+        CompletableFuture.runAsync(() -> {
+            try {
+                McpServerManager.getInstance().startEnabledServers();
+            } catch (Exception e) {
+                vibeLogger.error("Core", "Failed to start MCP servers", e); //$NON-NLS-1$ //$NON-NLS-2$
+            }
+        });
 
         // The official headless application owns its host lease. GUI startup keeps using the
         // existing UI startup path, while core remains the lifecycle owner for shutdown.
@@ -138,6 +189,8 @@ public class VibeCorePlugin extends Plugin {
         markerManagerTracker.open();
         checkRepositoryTracker = new ServiceTracker<>(context, ICheckRepository.class, null);
         checkRepositoryTracker.open();
+        checkSchedulerTracker = new ServiceTracker<>(context, ICheckScheduler.class, null);
+        checkSchedulerTracker.open();
         applicationManagerTracker = new ServiceTracker<>(context, IApplicationManager.class, null);
         applicationManagerTracker.open();
         infobaseAssociationManagerTracker = new ServiceTracker<>(context, IInfobaseAssociationManager.class, null);
@@ -155,17 +208,45 @@ public class VibeCorePlugin extends Plugin {
         importConfigurationFilesApiTracker.open();
         standaloneServerServiceTracker = new ServiceTracker<>(context, IStandaloneServerService.class, null);
         standaloneServerServiceTracker.open();
+        remoteWorkbenchBridgeTracker = new ServiceTracker<>(context, IRemoteWorkbenchBridge.class, null);
+        remoteWorkbenchBridgeTracker.open();
+        try {
+            trackerAutomation = com.codepilot1c.core.jira.TrackerAutomation.start(getStateLocation().toFile().toPath());
+        } catch (Exception failure) {
+            logWarn("Tracker workflow could not start: " + failure.getClass().getSimpleName());
+        }
     }
 
     @Override
     public void stop(BundleContext context) throws Exception {
-        logInfo("EDT Agent Bridge Core plugin stopping"); //$NON-NLS-1$
+        logInfo("1C Copilot Core plugin stopping"); //$NON-NLS-1$
+        com.codepilot1c.core.edt.observability.StandaloneServerHold.removeNativeStartGuard();
+        if (trackerAutomation != null) {
+            try {
+                trackerAutomation.close();
+            } catch (java.io.IOException failure) {
+                logWarn("Error stopping tracker workflow", failure);
+            }
+        }
+
+        // Stop all MCP servers
+        try {
+            McpServerManager.getInstance().stopAllServers();
+        } catch (Exception e) {
+            logWarn("Error stopping MCP servers", e); //$NON-NLS-1$
+        }
+        try {
+            com.codepilot1c.core.tools.AgentWorkerTool.shutdown();
+        } catch (Exception e) {
+            logWarn("Error shutting down embedded worker", e);
+        }
 
         try {
             McpHostManager.getInstance().stopAll();
         } catch (Exception e) {
             logWarn("Error stopping MCP host", e); //$NON-NLS-1$
         }
+        com.codepilot1c.core.edt.development.DirectTestClientService.shutdown();
         try {
             EdtLaunchProcessRegistry.getInstance().cleanupAll();
         } catch (Exception e) {
@@ -177,13 +258,8 @@ public class VibeCorePlugin extends Plugin {
             logWarn("Error shutting down background job registry", e); //$NON-NLS-1$
         }
 
-        try {
-            com.codepilot1c.core.edt.compare.EdtComparisonService.getInstance().shutdown();
-        } catch (Exception e) {
-            logWarn("Error removing native comparison listener", e);
-        }
-
         // Dispose HTTP client factory
+        com.codepilot1c.core.edt.development.VerifiedSourceCheckpoint.clear();
         if (httpClientFactory != null) {
             try {
                 httpClientFactory.dispose();
@@ -191,6 +267,17 @@ public class VibeCorePlugin extends Plugin {
                 logWarn("Error disposing HTTP client factory", e); //$NON-NLS-1$
             }
             httpClientFactory = null;
+        }
+
+        try {
+            LlmProviderRegistry.getInstance().dispose();
+        } catch (Exception e) {
+            logWarn("Error disposing LLM provider registry", e); //$NON-NLS-1$
+        }
+        try {
+            BackendService.getInstance().dispose();
+        } catch (Exception e) {
+            logWarn("Error disposing backend service", e); //$NON-NLS-1$
         }
 
         closeTracker(configurationProviderTracker);
@@ -219,6 +306,8 @@ public class VibeCorePlugin extends Plugin {
         markerManagerTracker = null;
         closeTracker(checkRepositoryTracker);
         checkRepositoryTracker = null;
+        closeTracker(checkSchedulerTracker);
+        checkSchedulerTracker = null;
         closeTracker(applicationManagerTracker);
         applicationManagerTracker = null;
         closeTracker(infobaseAssociationManagerTracker);
@@ -235,6 +324,8 @@ public class VibeCorePlugin extends Plugin {
         importConfigurationFilesApiTracker = null;
         closeTracker(standaloneServerServiceTracker);
         standaloneServerServiceTracker = null;
+        closeTracker(remoteWorkbenchBridgeTracker);
+        remoteWorkbenchBridgeTracker = null;
 
         plugin = null;
         super.stop(context);
@@ -319,7 +410,18 @@ public class VibeCorePlugin extends Plugin {
     }
 
     public BmAwareResourceSetProvider getResourceSetProvider() {
-        return getTrackedService(resourceSetProviderTracker, "BmAwareResourceSetProvider"); //$NON-NLS-1$
+        BmAwareResourceSetProvider tracked = resourceSetProviderTracker == null
+                ? null : resourceSetProviderTracker.getService();
+        if (tracked != null) return tracked;
+        // EDT provides this component through the BSL language's Guice injector.
+        try {
+            IResourceServiceProvider language = IResourceServiceProvider.Registry.INSTANCE
+                    .getResourceServiceProvider(URI.createURI("dummy:/module.bsl")); //$NON-NLS-1$
+            return language == null ? null : language.get(BmAwareResourceSetProvider.class);
+        } catch (RuntimeException | LinkageError error) {
+            logWarn("Cannot resolve BM-aware resource set provider from Xtext", error); //$NON-NLS-1$
+            return null;
+        }
     }
 
     public ITopObjectFqnGenerator getTopObjectFqnGenerator() {
@@ -332,6 +434,10 @@ public class VibeCorePlugin extends Plugin {
 
     public ICheckRepository getCheckRepository() {
         return getTrackedService(checkRepositoryTracker, "ICheckRepository"); //$NON-NLS-1$
+    }
+
+    public ICheckScheduler getCheckScheduler() {
+        return getTrackedService(checkSchedulerTracker, "ICheckScheduler"); //$NON-NLS-1$
     }
 
     public IApplicationManager getApplicationManager() {
@@ -381,7 +487,9 @@ public class VibeCorePlugin extends Plugin {
         return tracker.getService();
     }
 
-
+    public IRemoteWorkbenchBridge getRemoteWorkbenchBridge() {
+        return getTrackedService(remoteWorkbenchBridgeTracker, "IRemoteWorkbenchBridge"); //$NON-NLS-1$
+    }
 
     private <T> T getTrackedService(ServiceTracker<T, T> tracker, String serviceName) {
         if (tracker == null) {
@@ -451,7 +559,9 @@ public class VibeCorePlugin extends Plugin {
      *
      * @param apiKey backend API key
      */
-
+    public static void initializeLlmProvider(String apiKey) {
+        initializeLlmProvider(apiKey, false);
+    }
 
     /**
      * Initializes the transient backend LLM provider from a registration/login API key.
@@ -459,12 +569,33 @@ public class VibeCorePlugin extends Plugin {
      * @param apiKey backend API key
      * @param activateIfNoConfiguredProvider activate backend provider only when nothing usable is configured
      */
-
+    public static void initializeLlmProvider(String apiKey, boolean activateIfNoConfiguredProvider) {
+        LlmProviderRegistry registry = LlmProviderRegistry.getInstance();
+        var previousActive = activateIfNoConfiguredProvider ? registry.getActiveProvider() : null;
+        LlmProviderConfig config = new LlmProviderConfig(
+                "backend", //$NON-NLS-1$
+                "CodePilot Account", //$NON-NLS-1$
+                ProviderType.CODEPILOT_BACKEND,
+                BackendConfig.LITELLM_BASE_URL,
+                apiKey,
+                "auto", //$NON-NLS-1$
+                BackendConfig.DEFAULT_MAX_OUTPUT_TOKENS);
+        config.setStreamingEnabled(true);
+        registry.setBackendProvider(new DynamicLlmProvider(config));
+        if (activateIfNoConfiguredProvider
+                && (previousActive == null || !previousActive.isConfigured())) {
+            if (!registry.setActiveProvider("backend")) { //$NON-NLS-1$
+                logWarn("Failed to persist backend provider selection"); //$NON-NLS-1$
+            }
+        }
+    }
 
     /**
      * Clears the transient backend LLM provider.
      */
-
+    public static void clearBackendLlmProvider() {
+        LlmProviderRegistry.getInstance().clearBackendProvider();
+    }
 
     /**
      * Logs a warning message.

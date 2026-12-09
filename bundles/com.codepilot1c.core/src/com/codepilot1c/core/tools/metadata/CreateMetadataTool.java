@@ -55,6 +55,7 @@ public class CreateMetadataTool extends AbstractTool {
                     "Language",
                     "Style",
                     "StyleItem",
+                    "PaletteColor",
                     "SessionParameter",
                     "SettingsStorage",
                     "XDTOPackage",
@@ -103,11 +104,15 @@ public class CreateMetadataTool extends AbstractTool {
                 },
                 "properties": {
                   "type": "object",
-                  "description": "Дополнительные свойства нового объекта. Используйте update_metadata, если объект уже существует."
+                  "description": "Дополнительные свойства нового объекта. Для CommonModule можно задать commonModuleType: server, client, client_server или server_call. Используйте update_metadata, если объект уже существует."
                 },
                 "validation_token": {
                   "type": "string",
                   "description": "Одноразовый токен из edt_validate_request. Обязателен для mutation path."
+                },
+                "expected_fqn": {
+                  "type": "string", "minLength": 1,
+                  "description": "Ожидаемый полный FQN после применения префикса расширения. Несовпадение отклоняется до записи BM."
                 }
               },
               "required": ["project", "kind", "name", "validation_token"]
@@ -190,6 +195,11 @@ public class CreateMetadataTool extends AbstractTool {
                 // extension's configured prefix. Applied at this tool layer so programmatic callers
                 // of createMetadata keep exact names.
                 String effectiveName = metadataService.applyExtensionNamePrefix(projectName, validatedName);
+                if (parameters.containsKey("expected_fqn")
+                        && !(kind.getFqnPrefix() + "." + effectiveName).equals(parameters.get("expected_fqn"))) {
+                    throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_CHANGE,
+                            "Effective metadata FQN differs from the assigned target after extension prefix resolution", false);
+                }
                 CreateMetadataRequest request = new CreateMetadataRequest(
                         projectName, kind, effectiveName, validatedSynonym, validatedComment, validatedProperties);
                 LOG.info("[%s] Calling EdtMetadataService.createMetadata(project=%s, kind=%s, name=%s)", // $NON-NLS-1$

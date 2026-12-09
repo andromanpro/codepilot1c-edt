@@ -1,17 +1,66 @@
 package com.codepilot1c.core.session;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
 import static org.junit.Assert.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
 
 import org.junit.Test;
 
 import com.codepilot1c.core.model.LlmAttachment;
 import com.codepilot1c.core.model.LlmContentPart;
 import com.codepilot1c.core.model.LlmMessage;
+import com.codepilot1c.core.session.ISessionStore.SessionStoreException;
 
 public class SessionMultimodalMessageTest {
+
+    @Rule
+    public final TemporaryFolder folder = new TemporaryFolder();
+
+    @Test
+    public void failedSaveLeavesPreviousChatReadable() throws Exception {
+        Path directory = folder.getRoot().toPath();
+        var store = new FileSessionStore(directory);
+        String id = "existing-chat";
+        var previous = new Session(id);
+        previous.addMessage(SessionMessage.user("previous conversation"));
+        store.save(previous);
+        Path file = directory.resolve(id + ".json");
+        byte[] previousBytes = Files.readAllBytes(file);
+
+        var failedUpdate = new Session(id) {
+            @Override
+            public List<SessionMessage> getMessages() {
+                throw new IllegalStateException("Cannot read message snapshot");
+            }
+        };
+        Exception error;
+        try {
+            store.save(failedUpdate);
+            fail("Expected a save failure");
+            return;
+        } catch (SessionStoreException | IllegalStateException caught) {
+            error = caught;
+        }
+
+        assertArrayEquals(previousBytes, Files.readAllBytes(file));
+        assertEquals("previous conversation", store.load(id).orElseThrow().getMessages().get(0).getContent());
+        assertTrue(error instanceof SessionStoreException);
+        try (var files = Files.list(directory)) {
+            assertEquals(List.of(file), files.toList());
+        }
+
+        previous.addMessage(SessionMessage.assistant("next answer"));
+        store.save(previous);
+        assertEquals(2, store.load(id).orElseThrow().getMessages().size());
+    }
 
     @Test
     public void toLlmMessagesPreservesUserContentParts() {

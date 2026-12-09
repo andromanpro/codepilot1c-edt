@@ -85,7 +85,7 @@ public class ExternalManageTool extends AbstractTool {
                 },
                 "version": {
                   "type": "string",
-                  "description": "(create) Platform version"
+                  "description": "Platform series such as 8.3.27 or installed build such as 8.3.27.2342. EDT stores the series. Defaults to the base project series."
                 },
                 "synonym": {
                   "type": "string",

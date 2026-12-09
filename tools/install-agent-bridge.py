@@ -14,16 +14,23 @@ for line in raw.splitlines():
  if '=' in line and not line.startswith(('#','!')):
   k,v=line.split('=',1);props[k]=v.replace('\\:',':').replace('\\ ',' ').replace('\\\\','\\')
 profile=props.get('eclipse.p2.profile');area=props.get('eclipse.p2.data.area','')
-if not profile or not area.startswith('file:'):p.error('Cannot determine existing shared p2 profile; no installation changes made')
-shared=Path(urllib.request.url2pathname(urllib.parse.urlsplit(area).path)).resolve()
-profile_dir=shared/'org.eclipse.equinox.p2.engine/profileRegistry'/(profile+'.profile')
+if not profile:p.error('Cannot determine existing p2 profile; no installation changes made')
+if area.startswith('file:'):
+ storage=Path(urllib.request.url2pathname(urllib.parse.urlsplit(area).path)).resolve()
+ director_storage=['-shared',str(storage),'-bundlepool',str(Path(props.get('eclipse.p2.cache',str(storage/'pool'))))]
+elif area in ('@config.dir/../p2', '@config.dir/../p2/'):
+ storage=edt/'p2'
+ director_storage=['-bundlepool',str(edt)]
+else:
+ p.error('Cannot determine existing p2 data area; no installation changes made')
+profile_dir=storage/'org.eclipse.equinox.p2.engine/profileRegistry'/(profile+'.profile')
 profiles=sorted(profile_dir.glob('*.profile.gz'),key=lambda x:int(x.name.split('.')[0]))
 if not profiles:p.error('Existing p2 profile is not readable')
 with gzip.open(profiles[-1]) as f:xml=ET.parse(f).getroot()
 units=xml.find('units');old=[x.get('version') for x in units if x.get('id')=='com.codepilot1c.feature.feature.group']
 if len(old)>1:p.error('Multiple CodePilot features are installed; review the profile first')
 launcher=next(x for x in m['classpath'] if Path(x).name.startswith('org.eclipse.equinox.launcher_'))
-cmd=[str(java/'bin/java.exe'),'-jar',launcher,'-install',str(edt),'-configuration',str(b/'publisher-configuration'),'-data',str(b/'director-workspace'),'-nosplash','-application','org.eclipse.equinox.p2.director','-repository',(b/'update-site').as_uri(),'-destination',str(edt),'-shared',str(shared),'-bundlepool',str(Path(props.get('eclipse.p2.cache',str(shared/'pool')))),'-profile',profile]
+cmd=[str(java/'bin/java.exe'),'-Declipse.p2.data.area='+storage.as_uri()+'/', '-jar',launcher,'-install',str(edt),'-configuration',str(b/'publisher-configuration'),'-data',str(b/'director-workspace'),'-nosplash','-application','org.eclipse.equinox.p2.director','-repository',(b/'update-site').as_uri(),'-destination',str(edt),*director_storage,'-profile',profile]
 state_path=b/'install-state.json'
 def equivalent_profile(previous,current):
  with gzip.open(previous) as f:left=ET.parse(f).getroot()
@@ -40,7 +47,15 @@ if a.rollback:
  if state['edt_home']!=str(edt) or state['profile']!=profile:p.error('Rollback target does not match recorded installation')
  cmd+=['-revert',state['previous_profile_timestamp']]
 else:
- if old:cmd+=['-uninstallIU','com.codepilot1c.feature.feature.group/'+old[0]]
+ if old:
+  cmd+=['-uninstallIU','com.codepilot1c.feature.feature.group/'+old[0]]
+ elif area.startswith('@config.dir/'):
+  existing=[(unit.get('id'),unit.get('version')) for unit in units
+            if unit.get('id') in ('com.codepilot1c.core', 'com.codepilot1c.ui')]
+  if existing:
+   if len(existing)!=2 or len({version for _, version in existing})!=1:
+    p.error('Standalone CodePilot bundles do not form one installed version')
+   cmd+=['-uninstallIU',','.join(name+'/'+version for name,version in existing)]
  cmd+=['-installIU','com.codepilot1c.feature.feature.group/'+m['version'],'-roaming']
 if not a.apply:cmd+=['-verifyOnly']
 if a.apply:

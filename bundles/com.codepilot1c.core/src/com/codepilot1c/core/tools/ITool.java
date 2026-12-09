@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import com.codepilot1c.runtime.agent.CancellationToken;
 
 /**
  * Interface for AI tools that can be invoked by the LLM.
@@ -61,6 +62,12 @@ public interface ITool {
     default CompletableFuture<ToolResult> execute(
             Map<String, Object> parameters, ToolExecutionContext context) {
         return execute(parameters);
+    }
+
+    /** Executes with a cancellation scope owned by the caller of this tool invocation. */
+    default CompletableFuture<ToolResult> execute(Map<String, Object> parameters,
+            ToolExecutionContext context, CancellationToken cancellation) {
+        return execute(parameters, context);
     }
 
     /**

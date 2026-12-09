@@ -7,6 +7,7 @@ package com.codepilot1c.core.tools;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -43,6 +44,40 @@ public class ToolRegistryBootstrapStateTest {
     private ToolDescriptorRegistry previousDescriptors;
     private Object singletonLock;
     private ExecutorService executor;
+
+    @Test
+    public void publicCatalogWaitHasADeadlineAndCompletesAfterRefinement() throws Exception {
+        CountDownLatch metadataEntered = new CountDownLatch(1);
+        CountDownLatch releaseMetadata = new CountDownLatch(1);
+        BootstrapTool tool = new BootstrapTool("catalog_wait", () -> {
+            metadataEntered.countDown();
+            await(releaseMetadata);
+        });
+        setOverride(ignored -> List.of(tool));
+        Future<ToolRegistry> owner = executor.submit(ToolRegistry::getInstance);
+        try {
+            assertTrue(metadataEntered.await(2, TimeUnit.SECONDS));
+            ToolRegistry structurallyReady = ToolRegistry.getInstance();
+            assertSame(tool, structurallyReady.getTool("catalog_wait"));
+            assertThrows(IllegalStateException.class, () -> structurallyReady.awaitInitialToolContributions(20));
+        } finally {
+            releaseMetadata.countDown();
+        }
+        owner.get(2, TimeUnit.SECONDS).awaitInitialToolContributions(1000);
+    }
+
+    @Test
+    public void metadataCallbackCannotWaitForItsOwnPublicCatalog() throws Exception {
+        AtomicInteger rejected = new AtomicInteger();
+        BootstrapTool tool = new BootstrapTool("catalog_reentry", () -> {
+            assertThrows(IllegalStateException.class,
+                    () -> ToolRegistry.getInstance().awaitInitialToolContributions(1000));
+            rejected.incrementAndGet();
+        });
+        setOverride(ignored -> List.of(tool));
+        ToolRegistry.getInstance().awaitInitialToolContributions(1000);
+        assertEquals(1, rejected.get());
+    }
 
     @Before
     public void setUp() throws Exception {

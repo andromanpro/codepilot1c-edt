@@ -16,17 +16,33 @@ import org.eclipse.emf.ecore.EStructuralFeature;
 
 import com._1c.g5.v8.bm.core.IBmObject;
 import com._1c.g5.v8.dt.core.platform.IConfigurationProvider;
+import com._1c.g5.v8.dt.mcore.McorePackage;
+import com._1c.g5.v8.dt.mcore.Picture;
+import com._1c.g5.v8.dt.mcore.Value;
+import com._1c.g5.v8.dt.metadata.mdclass.AutoRegistrationChanges;
 import com._1c.g5.v8.dt.metadata.mdclass.Configuration;
+import com._1c.g5.v8.dt.metadata.mdclass.ExchangePlan;
+import com._1c.g5.v8.dt.metadata.mdclass.ExchangePlanContentItem;
+import com._1c.g5.v8.dt.metadata.mdclass.MdClassPackage;
 import com._1c.g5.v8.dt.metadata.mdclass.MdObject;
+import com._1c.g5.v8.dt.metadata.mdclass.CommonPicture;
+import com._1c.g5.v8.dt.metadata.mdclass.Subsystem;
+import com._1c.g5.v8.dt.mcore.PictureRef;
 import com.codepilot1c.core.edt.BmObjectHelper;
+import com.codepilot1c.core.edt.metadata.ConfigurationRootResolver;
+import com.codepilot1c.core.edt.metadata.ChoiceParameters;
 import com.codepilot1c.core.edt.metadata.MetadataConfigurationCollections;
 import com.codepilot1c.core.edt.metadata.MetadataKind;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
+import com.codepilot1c.core.edt.metadata.StandardPictures;
+import com.codepilot1c.core.edt.metadata.TypedMetadataValue;
 
 /**
  * Metadata inspection service using EDT configuration model and EMF reflection.
  */
 public class EdtMetadataInspectorService {
+
+    private static final int EXCHANGE_PLAN_CONTENT_LIMIT = 200;
 
     private final EdtServiceGateway gateway;
     private final ProjectReadinessChecker readinessChecker;
@@ -66,7 +82,7 @@ public class EdtMetadataInspectorService {
                 nodes.add(missing);
                 continue;
             }
-            nodes.add(inspectEObject(obj, fqn, req.isFull(), 0));
+            nodes.add(inspectEObject(obj, fqn, req, 0));
         }
 
         return new MetadataDetailsResult(req.getProjectName(), "edt_emf", nodes); //$NON-NLS-1$
@@ -93,7 +109,7 @@ public class EdtMetadataInspectorService {
         }
     }
 
-    private MetadataNode inspectEObject(EObject object, String path, boolean full, int depth) {
+    private MetadataNode inspectEObject(EObject object, String path, MetadataDetailsRequest request, int depth) {
         MetadataNode node = new MetadataNode()
                 .setType(object.eClass().getName())
                 .setName(getObjectName(object))
@@ -103,12 +119,46 @@ public class EdtMetadataInspectorService {
             if (feature.isDerived() || feature.isTransient() || feature.isVolatile()) {
                 continue;
             }
+            if (request.isCompactExchangePlanContent() && object instanceof ExchangePlan plan
+                    && feature == MdClassPackage.Literals.EXCHANGE_PLAN__CONTENT) {
+                addCompactExchangePlanContent(node, plan, path);
+                continue;
+            }
             Object value = object.eGet(feature);
             if (value == null) {
                 continue;
             }
+            if (object instanceof com._1c.g5.v8.dt.metadata.mdclass.PaletteColor
+                    && "color".equals(feature.getName()) //$NON-NLS-1$
+                    && value instanceof com._1c.g5.v8.dt.mcore.ColorDef rgb) {
+                node.putProperty("color", Map.of("red", rgb.getRed(), "green", rgb.getGreen(), "blue", rgb.getBlue())); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
+                continue;
+            }
 
             if (feature instanceof EReference ref && ref.isContainment()) {
+                if (object instanceof Subsystem && feature == MdClassPackage.Literals.SUBSYSTEM__PICTURE
+                        && value instanceof PictureRef wrapper) {
+                    Picture reference = (Picture) wrapper.eGet(McorePackage.Literals.PICTURE_REF__PICTURE, false);
+                    String address = StandardPictures.describe(reference);
+                    if (address == null && wrapper.getPicture() instanceof CommonPicture picture) {
+                        address = "CommonPicture." + picture.getName(); //$NON-NLS-1$
+                    }
+                    if (address != null) {
+                        node.putProperty(feature.getName(), address);
+                        continue;
+                    }
+                }
+                if (request.isFull() && value instanceof List<?> items
+                        && ("choiceParameters".equals(feature.getName()) //$NON-NLS-1$
+                            || "choiceParameterLinks".equals(feature.getName()))) { //$NON-NLS-1$
+                    node.putProperty(feature.getName(), ChoiceParameters.describe(items));
+                }
+                if (request.isFull() && "fillValue".equals(feature.getName()) && value instanceof Value stored) { //$NON-NLS-1$
+                    Map<String, Object> description = TypedMetadataValue.describe(stored);
+                    if (!description.isEmpty()) {
+                        node.putProperty(feature.getName(), description);
+                    }
+                }
                 if (isStringMapContainment(ref) && value instanceof Collection<?> collection) {
                     Map<String, String> localized = extractStringMapEntries(collection);
                     if (!localized.isEmpty()) {
@@ -116,17 +166,17 @@ public class EdtMetadataInspectorService {
                     }
                     continue;
                 }
-                if (!full || depth >= 2) {
+                if (!request.isFull() || depth >= 2) {
                     continue;
                 }
                 if (ref.isMany() && value instanceof Collection<?> collection) {
                     for (Object item : collection) {
                         if (item instanceof EObject child) {
-                            node.addChild(inspectEObject(child, path + "." + feature.getName(), full, depth + 1)); //$NON-NLS-1$
+                            node.addChild(inspectEObject(child, path + "." + feature.getName(), request, depth + 1)); //$NON-NLS-1$
                         }
                     }
                 } else if (value instanceof EObject child) {
-                    node.addChild(inspectEObject(child, path + "." + feature.getName(), full, depth + 1)); //$NON-NLS-1$
+                    node.addChild(inspectEObject(child, path + "." + feature.getName(), request, depth + 1)); //$NON-NLS-1$
                 }
                 continue;
             }
@@ -138,8 +188,47 @@ public class EdtMetadataInspectorService {
             }
         }
 
+        if (request.isFull() && object instanceof com._1c.g5.v8.dt.metadata.mdclass.ScheduledJob job) {
+            var schedule = job.getSchedule();
+            if (schedule != null && !schedule.eIsProxy()) {
+                node.addChild(inspectEObject(schedule, path + ".Schedule", request, depth + 1));
+            }
+        }
         node.setFormatStyle(EObjectInspector.chooseFormatStyle(node));
         return node;
+    }
+
+    private void addCompactExchangePlanContent(MetadataNode node, ExchangePlan plan, String path) {
+        List<ExchangePlanContentItem> content = plan.getContent();
+        int total = content.size();
+        int returned = Math.min(total, EXCHANGE_PLAN_CONTENT_LIMIT);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", total); //$NON-NLS-1$
+        summary.put("returned", returned); //$NON-NLS-1$
+        summary.put("truncated", returned < total); //$NON-NLS-1$
+        node.putProperty("exchangePlanContent", summary); //$NON-NLS-1$
+        for (int index = 0; index < returned; index++) {
+            ExchangePlanContentItem item = content.get(index);
+            MdObject participant = item.getMdObject();
+            String referenceStatus = "resolved"; //$NON-NLS-1$
+            String participantName = null;
+            if (participant == null) {
+                referenceStatus = "missing"; //$NON-NLS-1$
+            } else if (participant.eIsProxy()) {
+                referenceStatus = "unresolved"; //$NON-NLS-1$
+            } else {
+                participantName = formatEObjectReference(participant);
+            }
+            AutoRegistrationChanges autoRecord = item.getAutoRecord();
+            node.addChild(new MetadataNode()
+                    .setType(item.eClass().getName())
+                    .setName(participantName == null ? "-" : participantName) //$NON-NLS-1$
+                    .setPath(path + ".content[" + index + "]") //$NON-NLS-1$ //$NON-NLS-2$
+                    .setFormatStyle(MetadataNode.FormatStyle.REFERENCE)
+                    .putProperty("autoRecord", //$NON-NLS-1$
+                            (autoRecord == null ? AutoRegistrationChanges.DENY : autoRecord).getLiteral())
+                    .putProperty("referenceStatus", referenceStatus)); //$NON-NLS-1$
+        }
     }
 
     private String getObjectName(EObject object) {
@@ -163,8 +252,12 @@ public class EdtMetadataInspectorService {
     };
 
     private MdObject findMdObjectByFqn(Configuration config, String fqn) {
-        String[] parts = fqn.split("\\."); //$NON-NLS-1$
-        if (parts.length < 2) {
+        Configuration root = ConfigurationRootResolver.resolve(config, fqn);
+        if (root != null) {
+            return root;
+        }
+        String[] parts = fqn.split("\\.", -1); //$NON-NLS-1$
+        if (parts.length < 2 || parts.length % 2 != 0 || parts[parts.length - 1].isBlank()) {
             return null;
         }
         MdObject current = findTopLevelObject(config, parts[0], parts[1]);
@@ -212,6 +305,10 @@ public class EdtMetadataInspectorService {
      */
     private MdObject findChildObject(MdObject parent, String marker, String childName) {
         String normalizedMarker = normalizeToken(marker);
+        MdObject subsystem = MetadataConfigurationCollections.findNestedSubsystem(parent, normalizedMarker, childName);
+        if (subsystem != null) {
+            return subsystem;
+        }
         for (EReference reference : parent.eClass().getEAllReferences()) {
             if (!reference.isContainment() || !reference.isMany()) {
                 continue;

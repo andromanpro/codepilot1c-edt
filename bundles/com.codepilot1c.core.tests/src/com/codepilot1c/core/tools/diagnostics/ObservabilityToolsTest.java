@@ -49,7 +49,7 @@ public class ObservabilityToolsTest {
                 "ibsrv 86151 alex 12u IPv4 0 TCP *:1540 (LISTEN)"); //$NON-NLS-1$
 
         GetOneCProcessesTool tool = new GetOneCProcessesTool(
-                new OneCProcessInspectionService(new EmptyObservabilityGateway(), runner));
+                new OneCProcessInspectionService(new EmptyObservabilityGateway(), runner, () -> false));
 
         ToolResult result = tool.execute(Map.of("include_ports", Boolean.FALSE)).join(); //$NON-NLS-1$
 
@@ -70,19 +70,21 @@ public class ObservabilityToolsTest {
 
     @Test
     public void getInfobaseLocksOmitsEvidenceWhenRequested() {
+        Path infobase = Path.of("/tmp/base").normalize(); //$NON-NLS-1$
         RecordingRunner runner = new RecordingRunner();
         runner.addStdout("ps -axo pid,ppid,user,command", //$NON-NLS-1$
-                "86152 1 alex /opt/1cv8/8.3.27.2170/1cv8 DESIGNER /F/tmp/base"); //$NON-NLS-1$
-        runner.addStdout("lsof -nP /tmp/base/1Cv8.1CD", //$NON-NLS-1$
+                "86152 1 alex /opt/1cv8/8.3.27.2170/1cv8 DESIGNER /F\"" + infobase + "\""); //$NON-NLS-1$ //$NON-NLS-2$
+        runner.addStdout("lsof -nP " + infobase.resolve("1Cv8.1CD"), //$NON-NLS-1$ //$NON-NLS-2$
                 """
                 COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
-                1cv8    86152 alex   14u   REG   1,4        0  42 /tmp/base/1Cv8.1CD
-                """);
+                1cv8    86152 alex   14u   REG   1,4        0  42 %s
+                """.formatted(infobase.resolve("1Cv8.1CD"))); //$NON-NLS-1$
         GetInfobaseLocksTool tool = new GetInfobaseLocksTool(new InfobaseLockService(
-                new EmptyObservabilityGateway(), runner));
+                new EmptyObservabilityGateway(), runner,
+                new OneCProcessInspectionService(new EmptyObservabilityGateway(), runner, () -> false)));
 
         ToolResult result = tool.execute(Map.of(
-                "path_or_connection", "/tmp/base", //$NON-NLS-1$ //$NON-NLS-2$
+                "path_or_connection", infobase.toString(), //$NON-NLS-1$
                 "include_evidence", Boolean.FALSE)).join(); //$NON-NLS-1$
 
         assertTrue(result.isSuccess());
@@ -105,8 +107,9 @@ public class ObservabilityToolsTest {
                 newStubStandaloneServerService(List.of(server), getServersCalled);
         GetStandaloneServerStatusTool tool = new GetStandaloneServerStatusTool(
                 new EdtRuntimeGatewayStub(standaloneService),
-                new OneCProcessInspectionService(new EmptyObservabilityGateway(), new RecordingRunner()),
-                new InfobaseLockService(new EmptyObservabilityGateway(), new RecordingRunner()));
+                new OneCProcessInspectionService(new EmptyObservabilityGateway(), new RecordingRunner(), () -> false),
+                new InfobaseLockService(new EmptyObservabilityGateway(), new RecordingRunner(),
+                        new OneCProcessInspectionService(new EmptyObservabilityGateway(), new RecordingRunner(), () -> false)));
 
         ToolResult result = tool.execute(Map.of()).join();
 

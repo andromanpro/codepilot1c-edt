@@ -20,8 +20,16 @@ public record FormRecipeResult(
         int attributesRemoved,
         int layoutOperationsApplied,
         List<String> layoutOperationSummaries,
-        HandlerStubReport handlerStubs
+        HandlerStubReport handlerStubs,
+        boolean persistencePending
 ) {
+    public FormRecipeResult(
+            String projectName, String formFqn, int attributesCreated, int attributesUpdated, int attributesRemoved,
+            int layoutOperationsApplied, List<String> layoutOperationSummaries, HandlerStubReport handlerStubs) {
+        this(projectName, formFqn, attributesCreated, attributesUpdated, attributesRemoved,
+                layoutOperationsApplied, layoutOperationSummaries, handlerStubs, false);
+    }
+
     public FormRecipeResult {
         layoutOperationSummaries = immutableList(layoutOperationSummaries);
         handlerStubs = handlerStubs == null ? HandlerStubReport.empty() : handlerStubs;
@@ -55,7 +63,7 @@ public record FormRecipeResult(
                 Удалено реквизитов формы: %d
                 Операций по макету: %d
                 %s
-                %sРекомендуется проверить get_diagnostics (scope=file и scope=project).
+                %s%sРекомендуется проверить get_diagnostics (scope=file и scope=project).
                 """.formatted(
                 header,
                 safe(projectName),
@@ -65,7 +73,9 @@ public record FormRecipeResult(
                 Integer.valueOf(attributesRemoved),
                 Integer.valueOf(layoutOperationsApplied),
                 summaries.toString(),
-                handlerStubs.formatForLlm());
+                handlerStubs.formatForLlm(),
+                persistencePending ? "Изменения уже записаны в модель EDT. Сохранение на диск не подтверждено. "
+                        + "Перечитайте форму перед повторным вызовом.\n" : ""); //$NON-NLS-1$ //$NON-NLS-2$
     }
 
     private static List<String> immutableList(List<String> values) {

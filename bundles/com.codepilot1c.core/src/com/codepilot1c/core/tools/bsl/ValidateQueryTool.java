@@ -1,6 +1,7 @@
 package com.codepilot1c.core.tools.bsl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
 
 import com.codepilot1c.core.edt.ast.EdtAstException;
 import com.codepilot1c.core.edt.ql.QlIssue;
@@ -8,9 +9,11 @@ import com.codepilot1c.core.edt.ql.QlValidationRequest;
 import com.codepilot1c.core.edt.ql.QlValidationResult;
 import com.codepilot1c.core.edt.ql.QlValidationService;
 import com.codepilot1c.core.tools.AbstractTool;
+import com.codepilot1c.core.tools.ToolExecutionContext;
 import com.codepilot1c.core.tools.ToolMeta;
 import com.codepilot1c.core.tools.ToolParameters;
 import com.codepilot1c.core.tools.ToolResult;
+import com.codepilot1c.runtime.agent.CancellationToken;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -47,17 +50,26 @@ public class ValidateQueryTool extends AbstractTool {
 
     @Override
     protected CompletableFuture<ToolResult> doExecute(ToolParameters params) {
+        return doExecute(params, ToolExecutionContext.unscoped(), CancellationToken.none());
+    }
+
+    @Override
+    protected CompletableFuture<ToolResult> doExecute(ToolParameters params, ToolExecutionContext context,
+            CancellationToken cancellation) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
         return CompletableFuture.supplyAsync(() -> {
             String projectName = params.requireString("projectName"); //$NON-NLS-1$
             String queryText = params.requireString("queryText"); //$NON-NLS-1$
             boolean dcsMode = params.optBoolean("dcsMode", false); //$NON-NLS-1$
             try {
                 QlValidationResult result = new QlValidationService()
-                        .validate(new QlValidationRequest(projectName, queryText, dcsMode));
+                        .validate(new QlValidationRequest(projectName, queryText, dcsMode), token);
                 JsonObject structured = new Gson().toJsonTree(result).getAsJsonObject();
                 return ToolResult.success(render(result), ToolResult.ToolResultType.CODE, structured);
             } catch (EdtAstException e) {
                 return ToolResult.failure(e.getCode().name() + ": " + e.getMessage()); //$NON-NLS-1$
+            } catch (CancellationException e) {
+                return ToolResult.failure("TOOL_CANCELLED: Query validation was cancelled.");
             } catch (Exception e) {
                 return ToolResult.failure("INTERNAL_ERROR: " + e.getMessage()); //$NON-NLS-1$
             }

@@ -74,6 +74,20 @@ public class EventHandlerWiringTest {
     }
 
     @Test
+    public void legacyAliasesBindFormEventWithTheExistingProcedureName() throws Exception {
+        Form form = FormFactory.eINSTANCE.createForm();
+        List<String> first = applyFormModelOperations(form, List.of(
+                Map.of("op", "add_handler", "event", EVENT_ON_OPEN_EN, "name", "ExistingProcedure")));
+        assertEquals("ExistingProcedure", form.getHandlers().get(0).getName());
+        assertTrue(first.get(0).contains("add_handler"));
+
+        applyFormModelOperations(form, List.of(
+                Map.of("op", "set_handler", "event", EVENT_ON_OPEN_EN)));
+        assertEquals(1, form.getHandlers().size());
+        assertEquals(EVENT_ON_OPEN_EN, form.getHandlers().get(0).getName());
+    }
+
+    @Test
     public void addEventHandlerTwiceWithSameTargetAndEventUpserts() throws Exception {
         Form form = FormFactory.eINSTANCE.createForm();
 
@@ -391,10 +405,10 @@ public class EventHandlerWiringTest {
     private List<String> applyFormModelOperations(Form formModel, List<Map<String, Object>> operations)
             throws NoSuchMethodException, IllegalAccessException, InvocationTargetException {
         Method method = EdtMetadataService.class.getDeclaredMethod(
-                "applyFormModelOperations", Form.class, List.class, List.class); //$NON-NLS-1$
+                "applyFormModelOperations", Form.class, List.class, List.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class); //$NON-NLS-1$
         method.setAccessible(true);
         try {
-            return (List<String>) method.invoke(service, formModel, operations, new ArrayList<>());
+            return (List<String>) method.invoke(service, formModel, operations, new ArrayList<>(), null);
         } catch (InvocationTargetException e) {
             if (e.getCause() instanceof RuntimeException runtimeException) {
                 throw runtimeException;

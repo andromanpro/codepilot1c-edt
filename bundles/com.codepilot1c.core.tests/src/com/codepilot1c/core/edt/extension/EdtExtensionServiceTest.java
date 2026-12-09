@@ -1,5 +1,7 @@
 package com.codepilot1c.core.edt.extension;
 
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -8,7 +10,25 @@ import java.nio.file.Path;
 
 import org.junit.Test;
 
+import com._1c.g5.v8.dt.metadata.mdclass.MdClassFactory;
+
 public class EdtExtensionServiceTest {
+
+    @Test
+    public void stateOperationResolvesOnlyTheOwnConfigurationRoot() {
+        var factory = MdClassFactory.eINSTANCE;
+        var configuration = factory.createConfiguration();
+        configuration.setName("OwnBase");
+        var catalog = factory.createCatalog();
+        catalog.setName("Probe");
+        configuration.getCatalogs().add(catalog);
+        var service = new EdtExtensionService();
+
+        assertSame(configuration, service.resolveStateSource(configuration, "Configuration"));
+        assertSame(configuration, service.resolveStateSource(configuration, "configuration.OWNBASE"));
+        assertSame(catalog, service.resolveStateSource(configuration, "Catalog.Probe"));
+        assertNull(service.resolveStateSource(configuration, "Configuration.OtherBase"));
+    }
 
     @Test
     public void adoptLookupIncludesBotTopLevelObjectsOrReportsUnsupportedKind() throws Exception {

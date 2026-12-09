@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "target": "EDT2026.2.2 Windows x86_64 classic Terminal",
+  "repository": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/",
+  "metadata_sha256": "5d06c723bd9be13e7785f201e94a93cdb7f69a85bcc9c0d99ea5df30d15fa9e5",
+  "artifacts": [
+    {
+      "id": "org.eclipse.tm.terminal.view.ui",
+      "version": "4.11.800.202506171807",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.tm.terminal.view.ui_4.11.800.202506171807.jar",
+      "sha256": "108828c41a8e99033742bacbe7f5a0dc3c45373a6e8dfe91b4daab4bcf649e05"
+    },
+    {
+      "id": "org.eclipse.tm.terminal.view.core",
+      "version": "4.10.500.202505200054",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.tm.terminal.view.core_4.10.500.202505200054.jar",
+      "sha256": "9a8517c6469f9573ca681fcf1395f62aa7b660c07491b681a2920613f5e10393"
+    },
+    {
+      "id": "org.eclipse.tm.terminal.connector.process",
+      "version": "4.9.300.202506041901",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.tm.terminal.connector.process_4.9.300.202506041901.jar",
+      "sha256": "18403950a65ef0a58850d6fc81bce07d6719ab223cb889c120de8981a4a04e8b"
+    },
+    {
+      "id": "org.eclipse.tm.terminal.connector.local",
+      "version": "4.8.300.202506041901",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.tm.terminal.connector.local_4.8.300.202506041901.jar",
+      "sha256": "8a1162857d02b9db60b425f9e16af45460837630f4c970dd5f1fcd196116654f"
+    },
+    {
+      "id": "org.eclipse.tm.terminal.control",
+      "version": "5.6.0.v20250507-0541",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.tm.terminal.control_5.6.0.v20250507-0541.jar",
+      "sha256": "f96790a38b3721c94c905dc86effb6e4db3d0465a9318630f29559f77791e0e1"
+    },
+    {
+      "id": "org.eclipse.cdt.core.native",
+      "version": "6.5.0.202506201841",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.cdt.core.native_6.5.0.202506201841.jar",
+      "sha256": "c5b7a4b31905f3a8783d527207e1eaed008c6b9e2ae770440e73db6285696291"
+    },
+    {
+      "id": "org.eclipse.cdt.core.win32.x86_64",
+      "version": "12.2.0.202509030008",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.cdt.core.win32.x86_64_12.2.0.202509030008.jar",
+      "sha256": "de0a3c64fe753a86b5ed39fdd8e57ac5f6b09275019f8aa832878cd45018f4b7"
+    },
+    {
+      "id": "org.eclipse.cdt.core.win32",
+      "version": "6.1.200.202505191828",
+      "url": "https://download.eclipse.org/tools/cdt/releases/12.2/cdt-12.2.0/plugins/org.eclipse.cdt.core.win32_6.1.200.202505191828.jar",
+      "sha256": "ea43d8750c354b003abe4c9925db92f8f763f16e78ad7d35460918dcfb86b0c0"
+    }
+  ]
+}

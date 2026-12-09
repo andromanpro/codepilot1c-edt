@@ -12,6 +12,9 @@ import com.codepilot1c.core.edt.dcs.DcsListNodesResult;
 import com.codepilot1c.core.edt.dcs.DcsSummaryResult;
 import com.codepilot1c.core.edt.dcs.DcsUpsertCalculatedFieldRequest;
 import com.codepilot1c.core.edt.dcs.DcsUpsertCalculatedFieldResult;
+import com.codepilot1c.core.edt.dcs.DcsBorderAppearance;
+import com.codepilot1c.core.edt.dcs.DcsRevision;
+import com.codepilot1c.core.edt.dcs.DcsStandardPeriod;
 import com.codepilot1c.core.edt.dcs.DcsUpsertParameterRequest;
 import com.codepilot1c.core.edt.dcs.DcsUpsertParameterResult;
 import com.codepilot1c.core.edt.dcs.DcsUpsertQueryDatasetRequest;
@@ -47,12 +50,12 @@ public class DcsManageTool extends AbstractTool {
     private static final Gson GSON = new Gson();
 
     private static final Set<String> READ_COMMANDS = Set.of(
-            "get_summary", "list_nodes"); //$NON-NLS-1$ //$NON-NLS-2$
+            "get_summary", "list_nodes", "list_border_appearance"); //$NON-NLS-1$ //$NON-NLS-2$
 
     /** Stable command order is part of the public validation/error contract. */
     private static final String[] COMMANDS = {
             "get_summary", "list_nodes", "create_schema", //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
-            "upsert_dataset", "upsert_param", "upsert_field" //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+            "upsert_dataset", "upsert_param", "upsert_field", "list_border_appearance", "upsert_border_appearance"
     };
     private static final Set<String> ALL_COMMANDS = Set.of(COMMANDS);
 
@@ -62,8 +65,8 @@ public class DcsManageTool extends AbstractTool {
               "properties": {
                 "command": {
                   "type": "string",
-                  "description": "DCS command: get_summary, list_nodes, create_schema, upsert_dataset, upsert_param, or upsert_field",
-                  "enum": ["get_summary", "list_nodes", "create_schema", "upsert_dataset", "upsert_param", "upsert_field"]
+                  "description": "Read or edit a report DCS schema. Border appearance addresses a saved variant and a grouping path.",
+                  "enum": ["get_summary", "list_nodes", "create_schema", "upsert_dataset", "upsert_param", "upsert_field", "list_border_appearance", "upsert_border_appearance"]
                 },
                 "project": {
                   "type": "string",
@@ -75,7 +78,7 @@ public class DcsManageTool extends AbstractTool {
                 },
                 "node_kind": {
                   "type": "string",
-                  "description": "(list_nodes) Node kind: all|dataset|parameter|calculated|variant"
+                  "description": "(list_nodes) Node kind: all|dataset|parameter|calculated|variant|layout (appearance templates and bindings)"
                 },
                 "name_contains": {
                   "type": "string",
@@ -137,6 +140,17 @@ public class DcsManageTool extends AbstractTool {
                   "type": "boolean",
                   "description": "(upsert_param) Deny incomplete values flag"
                 },
+                "standard_period": {
+                  "type": "object",
+                  "description": "Optional StandardPeriod type and single default value. Use EDT variant literals (e.g. ThisMonth or Custom). For Custom provide both local date-times.",
+                  "properties": {
+                    "variant": {"type": "string"},
+                    "start_date": {"type": "string"},
+                    "end_date": {"type": "string"}
+                  },
+                  "required": ["variant"],
+                  "additionalProperties": false
+                },
                 "use_restriction": {
                   "type": "boolean",
                   "description": "(upsert_param) Use restriction flag"
@@ -148,6 +162,43 @@ public class DcsManageTool extends AbstractTool {
                 "presentation_expression": {
                   "type": "string",
                   "description": "(upsert_field) Presentation expression"
+                },
+                "expected_revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "Revision from get_summary/list_nodes. Send to validation and the mutation. A guarded create_schema requires force_replace=true and template_name matching templateName from get_summary. It resets the selected saved schema and preserves its binding."
+                },
+                "variant_name": {
+                  "type": "string",
+                  "description": "Existing variant for border appearance"
+                },
+                "group_path": {
+                  "type": "array",
+                  "items": {"type": "integer", "minimum": 0},
+                  "description": "Zero-based positions of nested structure groups. Omit for variant-level settings."
+                },
+                "rule_index": {"type": "integer", "minimum": 0, "description": "Existing border rule to update"},
+                "insert_position": {"type": "integer", "minimum": 0, "description": "Position of a new rule, zero-based. Omit both indices to append."},
+                "border_parameter": {
+                  "type": "string",
+                  "description": "Language of a new border entry. Existing entries keep their identifier.",
+                  "enum": ["СтильГраницы", "BorderStyle"]
+                },
+                "border_line": {
+                  "type": "object",
+                  "description": "Cell border line. width and style are required, gap and use are optional.",
+                  "properties": {
+                    "width": {"type": "integer", "minimum": 0},
+                    "style": {"type": "string"},
+                    "gap": {"type": "boolean"},
+                    "use": {"type": "boolean"}
+                  },
+                  "required": ["width", "style"],
+                  "additionalProperties": false
+                },
+                "border_sides": {
+                  "type": "object",
+                  "description": "Nested border lines keyed by left, right, top or bottom. Each uses the same fields as border_line."
                 },
                 "validation_token": {
                   "type": "string",
@@ -206,7 +257,10 @@ public class DcsManageTool extends AbstractTool {
                     case "create_schema" -> doCreateSchema(p); //$NON-NLS-1$
                     case "upsert_dataset" -> doUpsertDataset(p); //$NON-NLS-1$
                     case "upsert_param" -> doUpsertParameter(p); //$NON-NLS-1$
-                    case "upsert_field" -> doUpsertCalculatedField(p); //$NON-NLS-1$
+                    case "upsert_field" -> doUpsertCalculatedField(p);
+                    case "list_border_appearance" -> ToolResult.success(GSON.toJson(service.listBorderAppearance(p)),
+                            ToolResult.ToolResultType.SEARCH_RESULTS);
+                    case "upsert_border_appearance" -> doUpsertBorderAppearance(p); //$NON-NLS-1$
                     default -> ToolResult.failure("Unknown command: " + command); //$NON-NLS-1$
                 };
             } catch (MetadataOperationException e) {
@@ -277,17 +331,18 @@ public class DcsManageTool extends AbstractTool {
         Boolean forceReplace = asOptionalBoolean(p.get("force_replace")); //$NON-NLS-1$
         String validationToken = asString(p.get("validation_token")); //$NON-NLS-1$
 
-        validationService.normalizeDcsCreateMainSchemaPayload(
-                project, ownerFqn, templateName, forceReplace);
-
-        Map<String, Object> v = validationService.consumeToken(
-                validationToken, ValidationOperation.DCS_CREATE_MAIN_SCHEMA, project);
+        Map<String, Object> payload = validationService.normalizeDcsCreateMainSchemaPayload(
+                project, ownerFqn, templateName, forceReplace, p.get(DcsRevision.ARGUMENT));
+        Map<String, Object> v = payload.containsKey(DcsRevision.ARGUMENT)
+                ? validationService.consumeToken(validationToken, ValidationOperation.DCS_CREATE_MAIN_SCHEMA, project, payload)
+                : validationService.consumeToken(validationToken, ValidationOperation.DCS_CREATE_MAIN_SCHEMA, project);
 
         DcsCreateMainSchemaRequest request = new DcsCreateMainSchemaRequest(
                 asString(v.get("project")), //$NON-NLS-1$
                 asString(v.get("owner_fqn")), //$NON-NLS-1$
                 asOptionalString(v.get("template_name")), //$NON-NLS-1$
-                asOptionalBoolean(v.get("force_replace"))); //$NON-NLS-1$
+                asOptionalBoolean(v.get("force_replace")), //$NON-NLS-1$
+                DcsRevision.parse(v.get(DcsRevision.ARGUMENT)));
         DcsCreateMainSchemaResult result = service.createMainSchema(request);
         return ToolResult.success(GSON.toJson(result), ToolResult.ToolResultType.CONFIRMATION);
     }
@@ -302,11 +357,11 @@ public class DcsManageTool extends AbstractTool {
         Boolean useGroup = asOptionalBoolean(p.get("use_query_group_if_possible")); //$NON-NLS-1$
         String validationToken = asString(p.get("validation_token")); //$NON-NLS-1$
 
-        validationService.normalizeDcsUpsertQueryDatasetPayload(
+        Map<String, Object> payload = validationService.normalizeDcsUpsertQueryDatasetPayload(
                 project, ownerFqn, datasetName, query, dataSource, autoFill, useGroup);
 
-        Map<String, Object> v = validationService.consumeToken(
-                validationToken, ValidationOperation.DCS_UPSERT_QUERY_DATASET, project);
+        Map<String, Object> v = consumeUpsertToken(p, payload, validationToken,
+                ValidationOperation.DCS_UPSERT_QUERY_DATASET, project, false);
 
         DcsUpsertQueryDatasetRequest request = new DcsUpsertQueryDatasetRequest(
                 asString(v.get("project")), //$NON-NLS-1$
@@ -315,7 +370,8 @@ public class DcsManageTool extends AbstractTool {
                 asOptionalString(v.get("query")), //$NON-NLS-1$
                 asOptionalString(v.get("data_source")), //$NON-NLS-1$
                 asOptionalBoolean(v.get("auto_fill_available_fields")), //$NON-NLS-1$
-                asOptionalBoolean(v.get("use_query_group_if_possible"))); //$NON-NLS-1$
+                asOptionalBoolean(v.get("use_query_group_if_possible")),
+                DcsRevision.parse(v.get(DcsRevision.ARGUMENT))); //$NON-NLS-1$
         DcsUpsertQueryDatasetResult result = service.upsertQueryDataset(request);
         return ToolResult.success(GSON.toJson(result), ToolResult.ToolResultType.CONFIRMATION);
     }
@@ -331,12 +387,13 @@ public class DcsManageTool extends AbstractTool {
         Boolean useRestriction = asOptionalBoolean(p.get("use_restriction")); //$NON-NLS-1$
         String validationToken = asString(p.get("validation_token")); //$NON-NLS-1$
 
-        validationService.normalizeDcsUpsertParameterPayload(
+        Object standardPeriod = p.get("standard_period"); //$NON-NLS-1$
+        Map<String, Object> payload = validationService.normalizeDcsUpsertParameterPayload(
                 project, ownerFqn, parameterName, expression,
-                availableAsField, valueListAllowed, denyIncomplete, useRestriction);
+                availableAsField, valueListAllowed, denyIncomplete, useRestriction, standardPeriod);
 
-        Map<String, Object> v = validationService.consumeToken(
-                validationToken, ValidationOperation.DCS_UPSERT_PARAMETER, project);
+        Map<String, Object> v = consumeUpsertToken(p, payload, validationToken,
+                ValidationOperation.DCS_UPSERT_PARAMETER, project, standardPeriod != null);
 
         DcsUpsertParameterRequest request = new DcsUpsertParameterRequest(
                 asString(v.get("project")), //$NON-NLS-1$
@@ -346,7 +403,9 @@ public class DcsManageTool extends AbstractTool {
                 asOptionalBoolean(v.get("available_as_field")), //$NON-NLS-1$
                 asOptionalBoolean(v.get("value_list_allowed")), //$NON-NLS-1$
                 asOptionalBoolean(v.get("deny_incomplete_values")), //$NON-NLS-1$
-                asOptionalBoolean(v.get("use_restriction"))); //$NON-NLS-1$
+                asOptionalBoolean(v.get("use_restriction")),
+                DcsStandardPeriod.parse(v.get("standard_period")),
+                DcsRevision.parse(v.get(DcsRevision.ARGUMENT))); //$NON-NLS-1$
         DcsUpsertParameterResult result = service.upsertParameter(request);
         return ToolResult.success(GSON.toJson(result), ToolResult.ToolResultType.CONFIRMATION);
     }
@@ -359,20 +418,38 @@ public class DcsManageTool extends AbstractTool {
         String presentationExpression = asOptionalString(p.get("presentation_expression")); //$NON-NLS-1$
         String validationToken = asString(p.get("validation_token")); //$NON-NLS-1$
 
-        validationService.normalizeDcsUpsertCalculatedFieldPayload(
+        Map<String, Object> payload = validationService.normalizeDcsUpsertCalculatedFieldPayload(
                 project, ownerFqn, dataPath, expression, presentationExpression);
 
-        Map<String, Object> v = validationService.consumeToken(
-                validationToken, ValidationOperation.DCS_UPSERT_CALCULATED_FIELD, project);
+        Map<String, Object> v = consumeUpsertToken(p, payload, validationToken,
+                ValidationOperation.DCS_UPSERT_CALCULATED_FIELD, project, false);
 
         DcsUpsertCalculatedFieldRequest request = new DcsUpsertCalculatedFieldRequest(
                 asString(v.get("project")), //$NON-NLS-1$
                 asString(v.get("owner_fqn")), //$NON-NLS-1$
                 asString(v.get("data_path")), //$NON-NLS-1$
                 asOptionalString(v.get("expression")), //$NON-NLS-1$
-                asOptionalString(v.get("presentation_expression"))); //$NON-NLS-1$
+                asOptionalString(v.get("presentation_expression")),
+                DcsRevision.parse(v.get(DcsRevision.ARGUMENT))); //$NON-NLS-1$
         DcsUpsertCalculatedFieldResult result = service.upsertCalculatedField(request);
         return ToolResult.success(GSON.toJson(result), ToolResult.ToolResultType.CONFIRMATION);
+    }
+
+    private ToolResult doUpsertBorderAppearance(Map<String, Object> submitted) {
+        String project = asString(submitted.get("project"));
+        Map<String, Object> normalized = DcsBorderAppearance.normalizeMutation(project, submitted);
+        Map<String, Object> payload = validationService.consumeToken(asString(submitted.get("validation_token")),
+                ValidationOperation.DCS_UPSERT_BORDER_APPEARANCE, project, normalized);
+        return ToolResult.success(GSON.toJson(service.upsertBorderAppearance(payload)),
+                ToolResult.ToolResultType.CONFIRMATION);
+    }
+
+    private Map<String, Object> consumeUpsertToken(Map<String, Object> submitted, Map<String, Object> payload,
+            String token, ValidationOperation operation, String project, boolean exactPayload) {
+        DcsRevision.bind(payload, submitted.get(DcsRevision.ARGUMENT));
+        return exactPayload || payload.containsKey(DcsRevision.ARGUMENT)
+                ? validationService.consumeToken(token, operation, project, payload)
+                : validationService.consumeToken(token, operation, project);
     }
 
     // --- Helpers ---
@@ -405,6 +482,7 @@ public class DcsManageTool extends AbstractTool {
             case PROJECT_NOT_FOUND, PROJECT_NOT_READY -> "readiness"; //$NON-NLS-1$
             case INVALID_VALIDATION_TOKEN -> "token"; //$NON-NLS-1$
             case METADATA_NOT_FOUND, DCS_OWNER_KIND_UNSUPPORTED -> "owner_resolution"; //$NON-NLS-1$
+            case DCS_REVISION_CONFLICT, DCS_REVISION_UNAVAILABLE -> "revision";
             case DCS_SCHEMA_NOT_FOUND -> "schema_resolution"; //$NON-NLS-1$
             case EDT_TRANSACTION_FAILED -> "mutation"; //$NON-NLS-1$
             default -> "validation"; //$NON-NLS-1$
@@ -414,6 +492,12 @@ public class DcsManageTool extends AbstractTool {
     private String nextAction(MetadataOperationException e, boolean requiresNewToken) {
         if (e.getCode() == com.codepilot1c.core.edt.metadata.MetadataOperationCode.INVALID_VALIDATION_TOKEN) {
             return "Call edt_validate_request again with the exact dcs_manage payload, then retry with the new validation_token."; //$NON-NLS-1$
+        }
+        if (e.getCode() == com.codepilot1c.core.edt.metadata.MetadataOperationCode.DCS_REVISION_CONFLICT) {
+            return "Reread the DCS schema and reconcile the changes with its current revision before requesting a new validation token.";
+        }
+        if (e.getCode() == com.codepilot1c.core.edt.metadata.MetadataOperationCode.DCS_REVISION_UNAVAILABLE) {
+            return "Reread the DCS schema, confirm the selected template is saved in EDT and use its revision.";
         }
         if (requiresNewToken) {
             return "Request a new validation_token with edt_validate_request before retrying this mutating dcs_manage command."; //$NON-NLS-1$

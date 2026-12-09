@@ -38,7 +38,7 @@ public class InstanceRegistryTest {
 
         InstanceRecord record = new InstanceRecord(1, ID, 42, 8765, "http://127.0.0.1:8765", "/work",
                 "/edt", "headless", "cli", Instant.EPOCH, null, null, "/log");
-        files.values.put(Path.of("/registry/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.json"),
+        files.values.put(registry.directory().resolve("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.json"),
                 com.codepilot1c.cli.render.JsonWriter.write(record.toJsonValue()));
         assertEquals(List.of(), registry.list());
     }
@@ -46,7 +46,7 @@ public class InstanceRegistryTest {
     @Test public void acceptsHostPublishedSchemaWithoutLogFileAndWithUnknownNonce() throws Exception {
         MemoryFiles files = new MemoryFiles();
         InstanceRegistry registry = new InstanceRegistry(files, Path.of("/registry"));
-        files.values.put(Path.of("/registry/" + ID + ".json"), """
+        files.values.put(registry.directory().resolve(ID + ".json"), """
                 {"schemaVersion":1,"instanceId":"11111111-2222-3333-4444-555555555555",\
                 "pid":42,"port":8765,"baseUrl":"http://127.0.0.1:8765",\
                 "workspace":"/work","edtHome":"/edt","mode":"headless","owner":"cli",\
@@ -69,7 +69,7 @@ public class InstanceRegistryTest {
                 "startedAt":"2026-08-18T07:00:00Z"%s}
                 """;
 
-        files.values.put(Path.of("/registry/" + ID + ".json"), base.formatted(",\"llmBrokerVersion\":1"));
+        files.values.put(registry.directory().resolve(ID + ".json"), base.formatted(",\"llmBrokerVersion\":1"));
         InstanceRecord capable = registry.find(ID).orElseThrow();
         assertEquals(1, capable.schemaVersion());
         assertEquals("cli", capable.owner());
@@ -79,10 +79,10 @@ public class InstanceRegistryTest {
         assertEquals(1, capable.toJsonValue().get("llmBrokerVersion"));
         assertFalse(capable.toJsonValue().containsKey("capabilities"));
 
-        files.values.put(Path.of("/registry/" + ID + ".json"), base.formatted(",\"capabilities\":[\"llm.v1\"]"));
+        files.values.put(registry.directory().resolve(ID + ".json"), base.formatted(",\"capabilities\":[\"llm.v1\"]"));
         assertEquals(List.of("llm.v1"), registry.find(ID).orElseThrow().capabilities());
 
-        files.values.put(Path.of("/registry/" + ID + ".json"), base.formatted(""));
+        files.values.put(registry.directory().resolve(ID + ".json"), base.formatted(""));
         InstanceRecord older = registry.find(ID).orElseThrow();
         assertEquals(List.of(), older.capabilities());
         assertEquals(InstanceRegistry.BrokerAdvertisement.UNSPECIFIED,
@@ -90,7 +90,7 @@ public class InstanceRegistryTest {
         assertFalse(older.toJsonValue().containsKey("capabilities"));
         assertFalse(older.toJsonValue().containsKey("llmBrokerVersion"));
 
-        files.values.put(Path.of("/registry/" + ID + ".json"), base.formatted(",\"llmBrokerVersion\":0"));
+        files.values.put(registry.directory().resolve(ID + ".json"), base.formatted(",\"llmBrokerVersion\":0"));
         assertEquals(InstanceRegistry.BrokerAdvertisement.NOT_ADVERTISED,
                 registry.listEntries().get(0).brokerAdvertisement());
     }
@@ -101,7 +101,7 @@ public class InstanceRegistryTest {
         String other = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         InstanceRecord record = new InstanceRecord(1, other, 42, 8765, "http://127.0.0.1:8765", "/work",
                 "/edt", "headless", "cli", Instant.EPOCH, null, null, null);
-        files.values.put(Path.of("/registry/" + ID + ".json"),
+        files.values.put(registry.directory().resolve(ID + ".json"),
                 com.codepilot1c.cli.render.JsonWriter.write(record.toJsonValue()));
         assertThrows(IllegalArgumentException.class, () -> registry.find(ID));
 

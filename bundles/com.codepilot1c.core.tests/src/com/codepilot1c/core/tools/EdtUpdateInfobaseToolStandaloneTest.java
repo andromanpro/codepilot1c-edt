@@ -27,6 +27,7 @@ import org.junit.Test;
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAccessManager;
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAssociation;
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAssociationManager;
+import com._1c.g5.v8.dt.platform.services.core.infobases.InfobaseAssociationContext;
 import com._1c.g5.v8.dt.platform.services.core.runtimes.execution.IRuntimeComponentManager;
 import com._1c.g5.v8.dt.platform.services.model.InfobaseReference;
 import com.codepilot1c.core.edt.runtime.EdtProjectResolver;
@@ -73,7 +74,12 @@ public class EdtUpdateInfobaseToolStandaloneTest {
         IStandaloneServerService service = newStubStandaloneServerService(List.of(server), getServersCalled);
 
         EdtRuntimeService runtimeService = new EdtRuntimeService(
-                new StubGateway(project, fileBound, service));
+                new StubGateway(project, fileBound, service)) {
+            @Override protected InfobaseAssociationContext currentContext(IProject current) {
+                assertSame(project, current);
+                return StubGateway.FILE_CONTEXT;
+            }
+        };
 
         InfobaseReference actual = runtimeService.resolveDefaultInfobase("FileDemo"); //$NON-NLS-1$
 
@@ -255,6 +261,8 @@ public class EdtUpdateInfobaseToolStandaloneTest {
     }
 
     private static final class StubGateway extends EdtRuntimeGateway {
+        private static final InfobaseAssociationContext FILE_CONTEXT =
+                InfobaseAssociationContext.of("refs/heads/test/file-binding"); //$NON-NLS-1$
         private final IProject project;
         private final boolean associationEmpty;
         private final InfobaseReference fileBoundInfobase;
@@ -286,9 +294,10 @@ public class EdtUpdateInfobaseToolStandaloneTest {
                     IInfobaseAssociationManager.class.getClassLoader(),
                     new Class<?>[] { IInfobaseAssociationManager.class },
                     (proxy, method, args) -> {
-                        if ("getAssociation".equals(method.getName()) //$NON-NLS-1$
-                                && method.getParameterCount() == 1
-                                && method.getParameterTypes()[0] == IProject.class) {
+                        if ("getAssociation".equals(method.getName())) { //$NON-NLS-1$
+                            assertEquals(2, method.getParameterCount());
+                            assertSame(project, args[0]);
+                            assertEquals(FILE_CONTEXT, args[1]);
                             if (associationEmpty || fileBoundInfobase == null) {
                                 return Optional.empty();
                             }

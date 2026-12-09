@@ -1,0 +1,16 @@
+%%{init: {'theme':'base','themeVariables':{'fontFamily':'DejaVu Sans','fontSize':'18px','lineColor':'#758ac1','textColor':'#eef4ff','edgeLabelBackground':'#e5eeff'}}}%%
+flowchart LR
+    A("Постановка<br/>Задача и критерии") --> B("Правка в EDT<br/>Модель и BSL")
+    B --> C("Доставка<br/>Тестовая база")
+    C --> D("Проверки<br/>YAxUnit и TestPilot")
+    D --> E("Поставка<br/>Артефакт и отчёты")
+    B -. "Вопрос об API" .-> F("Архитектор")
+    F -. "Уточнённое задание" .-> B
+    classDef task fill:#46351d,stroke:#ffc277,color:#fff0d8,stroke-width:2px
+    classDef edit fill:#13383d,stroke:#65e6d5,color:#e3fff9,stroke-width:2px
+    classDef test fill:#32274f,stroke:#b8a4fa,color:#f6efff,stroke-width:2px
+    classDef result fill:#183f31,stroke:#80e4b5,color:#e5ffef,stroke-width:2px
+    class A,F task
+    class B,C edit
+    class D test
+    class E result

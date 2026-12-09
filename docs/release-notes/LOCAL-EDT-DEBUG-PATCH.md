@@ -101,7 +101,7 @@ Expression 1 + 1 returned numeric 2; Отказ returned False. Locals were read
 the newly reported thread ID was used for resume. The scenario conditionally
 closed the late application-update-results window and activated the expected list.
 Final JUnit: tests=1, failures=0, errors=0, skipped=0, time=94.079 seconds.
-Run directory: C:\Users\developer\AppData\Local\1C\1cedtstart\projects\TMS\tests\qa\results\va-debug2-final-20261105-164546
+Run directory: tests/qa/results/va-debug2-final-20261105-164546
 Temporary breakpoint 345055 was removed after success.
 
 Metadata expressions evaluated in the live base confirmed ТипРезультата exists

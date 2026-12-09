@@ -13,6 +13,8 @@ public record DcsSummaryResult(
         int parametersCount,
         int calculatedFieldsCount,
         int settingsVariantsCount,
-        int dcsTemplatesCount
+        int dcsTemplatesCount,
+        String revision,
+        String templateName
 ) {
 }

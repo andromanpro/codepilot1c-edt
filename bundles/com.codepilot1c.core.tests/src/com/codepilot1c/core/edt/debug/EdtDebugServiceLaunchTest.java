@@ -6,6 +6,7 @@ import java.util.List;
 import org.eclipse.core.resources.IProject;
 import org.junit.Test;
 import com.codepilot1c.core.edt.ast.EdtAstException;
+import com.codepilot1c.core.edt.infobase.InfobaseWorkflow;
 
 public class EdtDebugServiceLaunchTest {
     @Test public void previewDoesNotLaunch() {
@@ -22,6 +23,15 @@ public class EdtDebugServiceLaunchTest {
         assertEquals("debug", config.mode);
         assertFalse(config.build);
         assertEquals(List.of("http://localhost:1550"), result.get("debug_server_urls"));
+    }
+    @Test public void refusedInfobaseReservationPreventsNativeClientLaunch() {
+        Fixture f = new Fixture();
+        Config config = new Config("Test", "Attach");
+        f.manager.configs.add(config);
+        f.refuseBase = true;
+        assertEquals("dry_run", f.service.launchDebugSession("Test", "Attach", true).get("status"));
+        assertThrows(IllegalStateException.class, () -> f.service.launchDebugSession("Test", "Attach", false));
+        assertEquals(0, config.launches);
     }
     @Test public void reusesActiveSessionInsteadOfStartingSecondDebugger() {
         Fixture f = new Fixture(); Config config = new Config("Test", "Attach");
@@ -124,16 +134,66 @@ public class EdtDebugServiceLaunchTest {
     @Test public void activeSameApplicationUnderAnotherConfigurationIsReusedWithoutOwnership(){
         Fixture f=new Fixture();Config requested=new Config("Test","CodePilot"),manual=new Config("Test","Manual");requested.app="app-id";manual.app="app-id";f.manager.configs.add(requested);Launch active=new Launch(manual);f.manager.launches.add(active);var result=f.service.launchDebugSession("Test","CodePilot",false);assertEquals(0,requested.launches);assertFalse(result.containsKey("owned_debug_session_id"));assertFalse(active.target.terminated);
     }
+    @Test public void standaloneServerDebuggerDoesNotSubstituteForTheRequestedClient() {
+        Fixture fixture = new Fixture();
+        Config requested = new Config("Test", "Client");
+        requested.app = "app-id";
+        fixture.manager.configs.add(requested);
+        Config server = new Config("Test", "Standalone server");
+        server.type = "com.e1c.g5.v8.dt.platform.standaloneserver.launchConfigurationType";
+        Launch activeServer = new Launch(server);
+        activeServer.target.application = new Application("app-id");
+        fixture.manager.launches.add(activeServer);
+
+        var result = fixture.service.launchDebugSession("Test", "Client", false);
+
+        assertEquals(1, requested.launches);
+        assertNotNull(result.get("owned_debug_session_id"));
+        assertFalse(activeServer.target.terminated);
+    }
+    @Test public void liveStandaloneClientUsesTheExactServerDebuggerWithoutOwningIt() {
+        Fixture fixture = new Fixture();
+        Config client = new Config("Test", "Client");
+        client.app = "app-id";
+        client.sharedDebugTarget = true;
+        fixture.manager.configs.add(client);
+        fixture.serverDebugUrls = List.of("http://localhost:8329");
+
+        var result = fixture.service.launchDebugSession("Test", "Client", false);
+        String sessionId = (String) result.get("owned_debug_session_id");
+        assertNotNull(sessionId);
+        assertEquals(fixture.serverDebugUrls, result.get("debug_server_urls"));
+        assertEquals(List.of("Test:app-id"), fixture.serverDebugRequests);
+
+        Launch owned = (Launch) fixture.serviceOwnedLaunch(sessionId);
+        fixture.manager.launches.add(owned);
+        assertFalse(fixture.service.launchDebugSession("Test", "Client", false)
+                .containsKey("owned_debug_session_id"));
+        assertEquals(1, client.launches);
+        fixture.service.closeOwnedDebugSession("Test", sessionId);
+        assertTrue(owned.process.isTerminated());
+    }
     @Test public void prepareRefreshesStaleApplicationBindingWithoutLaunching(){
         Fixture f=new Fixture();Config config=new Config("Test","CodePilot Test (debug)");config.app="old-app-id";f.manager.configs.add(config);assertEquals(Boolean.TRUE,f.service.prepareDebugConfiguration("Test",null,true).get("binding_changed"));assertEquals("old-app-id",config.app);assertThrows(EdtAstException.class,()->f.service.launchDebugSession("Test",null,false));f.service.prepareDebugConfiguration("Test",null,false);assertEquals("app-id",config.app);assertEquals(0,config.launches);
     }
     static final class Fixture {
+        boolean refuseBase;
+        List<String> serverDebugUrls = List.of();
+        final List<String> serverDebugRequests = new ArrayList<>();
         Object serviceOwnedLaunch(String id){try{var field=EdtDebugService.class.getDeclaredField("ownedLaunches");field.setAccessible(true);return ((java.util.Map<?,?>)field.get(service)).get(id);}catch(Exception e){throw new AssertionError(e);}}
         final Manager manager = new Manager();
         final EdtDebugService service = new EdtDebugService(null) {
             @Override protected IProject requireProject(String name) { return null; }
             @Override protected Object getDebugPlugin() { return new Plugin(manager); }
             @Override protected String defaultApplicationId(IProject project){return "app-id";}
+            @Override protected List<String> standaloneDebugUrls(String project, String application) {
+                serverDebugRequests.add(project + ":" + application);
+                return serverDebugUrls;
+            }
+            @Override protected InfobaseWorkflow reserveDebugClient(String projectName) {
+                if (refuseBase) throw new IllegalStateException("Standalone server is held");
+                return new InfobaseWorkflow(List.of("debug-test-project:" + projectName), progress -> {});
+            }
         };
     }
     public static final class Plugin {
@@ -147,6 +207,7 @@ public class EdtDebugServiceLaunchTest {
     }
     public static final class Config {
         final String project, name; String app="";String type = "com._1c.g5.v8.dt.launching.core.RuntimeClient"; String url = ""; int launches; String mode; boolean build;
+        boolean sharedDebugTarget;
         Config(String project, String name) { this.project = project; this.name = name; }
         public String getAttribute(String key, String fallback) { return key.endsWith("ATTR_PROJECT_NAME") ? project : key.endsWith("ATTR_DEBUG_SERVER_URL") ? url : key.endsWith("ATTR_APPLICATION_ID") ? app : fallback; }
         public Config getWorkingCopy(){return this;}
@@ -164,14 +225,25 @@ public class EdtDebugServiceLaunchTest {
     }
     public static final class Launch {
         final Target target=new Target();final Config config; boolean debug = true; Launch(Config config) { this.config = config; }
+        final ClientProcess process = new ClientProcess();
         public Config getLaunchConfiguration() { return config; }
         public String getLaunchMode() { return debug ? "debug" : "run"; }
         public boolean isTerminated() { return false; }
-        public void terminate() {}
-        public Object[] getDebugTargets() { return debug ? new Object[]{target} : new Object[0]; }
+        public void terminate() { process.terminated = true; }
+        public Object[] getProcesses() { return new Object[]{process}; }
+        public Object[] getDebugTargets() { return debug && !config.sharedDebugTarget ? new Object[]{target} : new Object[0]; }
+    }
+    public static final class ClientProcess {
+        boolean terminated;
+        public boolean isTerminated() { return terminated; }
     }
     public static final class Target {
+        Application application;
         boolean terminated;public boolean isTerminated(){return terminated;}public void terminate(){terminated=true;}
         public String getDebugServerUrl() { return "http://localhost:1550"; }
+        public java.util.Optional<Application> getApplication() { return java.util.Optional.ofNullable(application); }
+    }
+    public record Application(String id) {
+        public String getId() { return id; }
     }
 }

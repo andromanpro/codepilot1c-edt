@@ -63,7 +63,10 @@ import com.e1c.g5.v8.dt.check.settings.ICheckRepository;
 import com.codepilot1c.core.diagnostics.PathMatchTokens;
 import com.codepilot1c.core.logging.VibeLogger;
 import com.codepilot1c.core.internal.VibeCorePlugin;
+import com.codepilot1c.core.mcp.host.EdtWorkspaceProjectStates;
+import com.codepilot1c.core.mcp.host.ProjectReadiness;
 import com.codepilot1c.ui.diagnostics.EdtDiagnostic.Severity;
+import com.google.gson.JsonObject;
 
 /**
  * Collects EDT diagnostics from Eclipse markers and annotations.
@@ -81,6 +84,7 @@ public class EdtDiagnosticsCollector {
     private static final int MAX_SNIPPET_LENGTH = 120;
 
     private static EdtDiagnosticsCollector instance;
+    private final EdtWorkspaceProjectStates projectStates = new EdtWorkspaceProjectStates(null);
 
     private EdtDiagnosticsCollector() {
         // singleton
@@ -132,7 +136,29 @@ public class EdtDiagnosticsCollector {
             List<EdtDiagnostic> diagnostics,
             int errorCount,
             int warningCount,
-            int infoCount) {
+            int infoCount,
+            FileDiagnosticsStatus fileStatus) {
+
+        public DiagnosticsResult(String filePath, boolean editorDirty, List<EdtDiagnostic> diagnostics,
+                int errorCount, int warningCount, int infoCount) {
+            this(filePath, editorDirty, diagnostics, errorCount, warningCount, infoCount, null);
+        }
+
+        public JsonObject fileDetails() {
+            JsonObject json = new JsonObject();
+            json.addProperty("format", "detailed"); //$NON-NLS-1$
+            json.addProperty("scope", filePath); //$NON-NLS-1$
+            json.addProperty("editor_dirty", editorDirty); //$NON-NLS-1$
+            int total = errorCount + warningCount + infoCount;
+            json.addProperty("total", total); //$NON-NLS-1$
+            json.addProperty("errors", errorCount); //$NON-NLS-1$
+            json.addProperty("warnings", warningCount); //$NON-NLS-1$
+            json.addProperty("infos", infoCount); //$NON-NLS-1$
+            json.addProperty("returned", diagnostics.size()); //$NON-NLS-1$
+            json.addProperty("truncated", diagnostics.size() < total); //$NON-NLS-1$
+            json.add("file_status", fileStatus.toJson()); //$NON-NLS-1$
+            return json;
+        }
 
         public boolean hasErrors() {
             return errorCount > 0;
@@ -158,6 +184,18 @@ public class EdtDiagnosticsCollector {
             sb.append(warningCount).append(" предупреждений, "); //$NON-NLS-1$
             sb.append(infoCount).append(" информационных\n\n"); //$NON-NLS-1$
 
+            if (fileStatus != null) {
+                int total = errorCount + warningCount + infoCount;
+                if (diagnostics.size() < total) {
+                    sb.append("Подробная выдача ограничена: ").append(diagnostics.size())
+                            .append(" из ").append(total).append(".\n\n"); //$NON-NLS-1$
+                }
+                sb.append("Состояние модели: ").append(fileStatus.projectState())
+                        .append(". Состояние файла в EDT: ").append(fileStatus.fileState())
+                        .append(". Свежесть маркеров: ").append(fileStatus.markerFreshness())
+                        .append(". Завершение проверки для текущего файла не подтверждено.\n\n"); //$NON-NLS-1$
+            }
+
             if (diagnostics.isEmpty()) {
                 sb.append("✅ Диагностик не найдено.\n"); //$NON-NLS-1$
             } else {
@@ -167,6 +205,23 @@ public class EdtDiagnosticsCollector {
             }
 
             return sb.toString();
+        }
+    }
+
+    /** Observations about the saved source and marker snapshot, independent of result limits. */
+    public record FileDiagnosticsStatus(String projectState, String fileState, String markerFreshness,
+            boolean markerSourcesRead, int olderMarkers, int unknownTimestamps) {
+
+        public JsonObject toJson() {
+            JsonObject json = new JsonObject();
+            json.addProperty("project_state", projectState); //$NON-NLS-1$
+            json.addProperty("file_state", fileState); //$NON-NLS-1$
+            json.addProperty("marker_freshness", markerFreshness); //$NON-NLS-1$
+            json.addProperty("marker_sources_read", markerSourcesRead); //$NON-NLS-1$
+            json.addProperty("markers_older_than_file", olderMarkers); //$NON-NLS-1$
+            json.addProperty("marker_timestamps_unknown", unknownTimestamps); //$NON-NLS-1$
+            json.addProperty("validation_completion", "not_observed"); //$NON-NLS-1$
+            return json;
         }
     }
 
@@ -212,7 +267,7 @@ public class EdtDiagnosticsCollector {
                     // Strategy 1: Collect from markers (saved state)
                     // Skip markers if editor is dirty - they reflect saved state, not current buffer
                     if (file != null && !dirty) {
-                        collectFromMarkers(file, filePath, q, diagnostics, seen);
+                        collectFromMarkers(file, filePath, q, diagnostics, seen, null);
                     }
 
                     // Strategy 2: Collect from annotations (unsaved/real-time)
@@ -259,6 +314,14 @@ public class EdtDiagnosticsCollector {
      * @return future with diagnostics result
      */
     public CompletableFuture<DiagnosticsResult> collectFromFile(String filePath, DiagnosticsQuery query) {
+        return collectFromFile(filePath, null, query);
+    }
+
+    /**
+     * Collects file diagnostics with an optional exact project for path resolution.
+     */
+    public CompletableFuture<DiagnosticsResult> collectFromFile(
+            String filePath, String projectName, DiagnosticsQuery query) {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 // Wait if requested (for EDT to recalculate diagnostics after file save)
@@ -270,7 +333,7 @@ public class EdtDiagnosticsCollector {
                     }
                 }
 
-                ResolvedFileContext context = resolveFileContext(filePath);
+                ResolvedFileContext context = resolveFileContext(filePath, projectName);
 
                 if (context.file() == null) {
                     throw new IllegalArgumentException("File not found in workspace: " + filePath); //$NON-NLS-1$
@@ -280,45 +343,120 @@ public class EdtDiagnosticsCollector {
 
                 List<EdtDiagnostic> diagnostics = new ArrayList<>();
                 Set<String> seen = new HashSet<>();
+                FileObservation before = observeFile(context.file());
+                MarkerTimes times = new MarkerTimes(before.localTimestamp());
 
-                collectFromMarkers(context.file(), resultPath, query, diagnostics, seen);
+                collectFromMarkers(context.file(), resultPath, query, diagnostics, seen, times);
                 if (query.includeRuntimeMarkers() && context.project() != null) {
-                    collectRuntimeFileMarkers(context, query, diagnostics, seen);
+                    collectRuntimeFileMarkers(context, query, diagnostics, seen, times);
                 }
 
-                // Sort and limit (ensure maxItems is positive)
+                // Counts describe the collected set before the presentation limit.
                 diagnostics.sort(Comparator
                         .comparing((EdtDiagnostic d) -> d.severity().getLevel()).reversed()
                         .thenComparing(EdtDiagnostic::filePath, Comparator.nullsLast(String::compareTo))
                         .thenComparing(EdtDiagnostic::lineNumber));
 
-                diagnostics = applyResultLimit(diagnostics, query.maxItems());
-
                 int errors = (int) diagnostics.stream().filter(d -> d.severity() == Severity.ERROR).count();
                 int warnings = (int) diagnostics.stream().filter(d -> d.severity() == Severity.WARNING).count();
                 int infos = diagnostics.size() - errors - warnings;
 
-                return new DiagnosticsResult(resultPath, false, diagnostics, errors, warnings, infos);
+                boolean dirty = hasDirtyEditors(context.project().getName(), context.file().getFullPath().toString());
+                FileDiagnosticsStatus status = fileStatus(context, before, times, dirty);
+                return new DiagnosticsResult(resultPath, dirty, applyResultLimit(diagnostics, query.maxItems()),
+                        errors, warnings, infos, status);
 
             } catch (IllegalArgumentException e) {
                 throw e; // propagate as exceptional future completion (e.g. file-not-found)
             } catch (Exception e) {
                 LOG.error("Error collecting diagnostics for file %s: %s", filePath, e.getMessage()); //$NON-NLS-1$
-                return new DiagnosticsResult(filePath, false, List.of(), 0, 0, 0);
+                throw new IllegalStateException("File diagnostics are unavailable: " + filePath, e); //$NON-NLS-1$
             }
         });
     }
 
-    private ResolvedFileContext resolveFileContext(String requestedPath) {
+    private FileDiagnosticsStatus fileStatus(ResolvedFileContext context, FileObservation before,
+            MarkerTimes times, boolean dirty) {
+        String model = "unknown"; //$NON-NLS-1$
+        try {
+            model = projectStates.readProject(context.project()).map(ProjectReadiness::state).orElse(model);
+        } catch (RuntimeException e) {
+            LOG.debug("Project readiness unavailable for file diagnostics: %s", e.getMessage()); //$NON-NLS-1$
+        }
+        FileObservation after = observeFile(context.file());
+        String fileState = before.stateAfter(after);
+        boolean comparable = "synchronized".equals(fileState) && !dirty; //$NON-NLS-1$
+        String freshness = times.freshness(comparable);
+        return new FileDiagnosticsStatus(model, fileState, freshness, times.sourcesRead,
+                comparable ? times.older : 0, times.unknown);
+    }
+
+    private static FileObservation observeFile(IFile file) {
+        try {
+            return new FileObservation(file.getModificationStamp(), file.getLocalTimeStamp(),
+                    file.isSynchronized(IResource.DEPTH_ZERO));
+        } catch (RuntimeException e) {
+            return new FileObservation(IResource.NULL_STAMP, IResource.NULL_STAMP, false);
+        }
+    }
+
+    private record FileObservation(long stamp, long localTimestamp, boolean synchronizedWithDisk) {
+        String stateAfter(FileObservation after) {
+            if (localTimestamp <= 0 || after.localTimestamp <= 0) {
+                return "unknown"; //$NON-NLS-1$
+            }
+            if (stamp != after.stamp || localTimestamp != after.localTimestamp) {
+                return "changed_during_read"; //$NON-NLS-1$
+            }
+            return synchronizedWithDisk && after.synchronizedWithDisk ? "synchronized" : "out_of_sync"; //$NON-NLS-1$
+        }
+    }
+
+    private static final class MarkerTimes {
+        private final long fileTimestamp;
+        private int older;
+        private int unknown;
+        private int observed;
+        private boolean sourcesRead = true;
+
+        MarkerTimes(long fileTimestamp) {
+            this.fileTimestamp = fileTimestamp;
+        }
+
+        void add(long creationTimestamp) {
+            observed++;
+            if (creationTimestamp <= 0) {
+                unknown++;
+            } else if (creationTimestamp < fileTimestamp) {
+                older++;
+            }
+        }
+
+        String freshness(boolean comparable) {
+            if (!comparable) return "unknown"; //$NON-NLS-1$
+            if (older > 0) return "stale"; //$NON-NLS-1$
+            if (!sourcesRead || unknown > 0) return "unknown"; //$NON-NLS-1$
+            return observed == 0 ? "no_markers" : "not_older_than_file"; //$NON-NLS-1$
+        }
+    }
+
+    private ResolvedFileContext resolveFileContext(String requestedPath, String projectName) {
         String normalizedPath = normalizePath(requestedPath);
         String pathWithoutLeadingSlash = removeLeadingSlash(normalizedPath);
         List<String> relativeCandidates = buildRelativePathCandidates(pathWithoutLeadingSlash);
 
         IWorkspaceRoot root = ResourcesPlugin.getWorkspace().getRoot();
+        IProject selected = projectName == null ? null : root.getProject(projectName);
+        if (selected != null && !isAccessibleProject(selected)) {
+            throw new IllegalArgumentException("Project not found or closed: " + projectName); //$NON-NLS-1$
+        }
 
         // 1) Workspace-relative form: /<project>/...
         IFile directFile = root.getFile(new Path(withLeadingSlash(pathWithoutLeadingSlash)));
         if (directFile != null && directFile.exists()) {
+            if (selected != null && !selected.equals(directFile.getProject())) {
+                throw new IllegalArgumentException("File path does not belong to project: " + projectName); //$NON-NLS-1$
+            }
             String resolvedPath = directFile.getFullPath().toString();
             return new ResolvedFileContext(
                     requestedPath,
@@ -331,7 +469,7 @@ public class EdtDiagnosticsCollector {
         }
 
         // 2) Project-relative form: src/... or Configuration/src/...
-        List<IProject> projects = resolveDiagnosticsProjects();
+        List<IProject> projects = selected != null ? List.of(selected) : resolveDiagnosticsProjects();
         if (projects.isEmpty()) {
             projects = Arrays.stream(root.getProjects())
                     .filter(this::isAccessibleProject)
@@ -355,7 +493,7 @@ public class EdtDiagnosticsCollector {
             }
         }
 
-        IProject project = resolveProjectForPath(pathWithoutLeadingSlash, projects, root);
+        IProject project = selected != null ? selected : resolveProjectForPath(pathWithoutLeadingSlash, projects, root);
         String synthesizedPath = project != null
                 ? "/" + project.getName() + "/" + preferredRelativePath(relativeCandidates) //$NON-NLS-1$ //$NON-NLS-2$
                 : withLeadingSlash(pathWithoutLeadingSlash);
@@ -530,10 +668,12 @@ public class EdtDiagnosticsCollector {
             ResolvedFileContext context,
             DiagnosticsQuery query,
             List<EdtDiagnostic> diagnostics,
-            Set<String> seen) {
+            Set<String> seen,
+            MarkerTimes times) {
 
         IMarkerManager markerManager = getMarkerManager();
         if (markerManager == null || context.project() == null) {
+            times.sourcesRead = false;
             return;
         }
 
@@ -562,6 +702,7 @@ public class EdtDiagnosticsCollector {
                         if (!seen.add(key)) {
                             return;
                         }
+                        times.add(marker.getCreatedAt());
 
                         String locationText = safeString(marker.getLocation());
                         int[] position = readMarkerPosition(marker);
@@ -582,6 +723,7 @@ public class EdtDiagnosticsCollector {
                                 locationText));
                     });
         } catch (Exception e) {
+            times.sourcesRead = false;
             LOG.warn("Runtime marker manager file diagnostics unavailable for %s: %s", //$NON-NLS-1$
                     context.resolvedPath(), e.getMessage());
         }
@@ -689,6 +831,12 @@ public class EdtDiagnosticsCollector {
         }
     }
 
+    private boolean hasDirtyEditors(String project, String path) throws Exception {
+        Map<?,?> sources = (Map<?,?>) com.codepilot1c.core.edt.editor.EdtEditorService.getInstance()
+                .readSources(project, path).get("sources");
+        return sources.values().stream().anyMatch(value -> Boolean.TRUE.equals(((Map<?,?>) value).get("dirty")));
+    }
+
     private List<EdtDiagnostic> applyResultLimit(List<EdtDiagnostic> diagnostics, int maxItems) {
         if (diagnostics == null || diagnostics.isEmpty() || maxItems <= 0) {
             return diagnostics;
@@ -726,13 +874,13 @@ public class EdtDiagnosticsCollector {
                 }
 
                 if (projectName == null || projectName.isBlank()) {
-                    return new DiagnosticsResult("проект не указан", false, List.of(), 0, 0, 0); //$NON-NLS-1$
+                    throw new IllegalArgumentException("Diagnostics project is required"); //$NON-NLS-1$
                 }
 
                 IWorkspaceRoot root = ResourcesPlugin.getWorkspace().getRoot();
                 IProject project = root.getProject(projectName);
                 if (project == null || !project.exists()) {
-                    return new DiagnosticsResult("/" + projectName, false, List.of(), 0, 0, 0); //$NON-NLS-1$
+                    throw new IllegalArgumentException("Diagnostics project does not exist: " + projectName); //$NON-NLS-1$
                 }
 
                 List<EdtDiagnostic> diagnostics = new ArrayList<>();
@@ -754,11 +902,11 @@ public class EdtDiagnosticsCollector {
                 int warnings = (int) diagnostics.stream().filter(d -> d.severity() == Severity.WARNING).count();
                 int infos = diagnostics.size() - errors - warnings;
 
-                return new DiagnosticsResult("/" + projectName, false, diagnostics, errors, warnings, infos); //$NON-NLS-1$
+                return new DiagnosticsResult("/" + projectName, hasDirtyEditors(projectName, null), diagnostics, errors, warnings, infos); //$NON-NLS-1$
 
             } catch (Exception e) {
                 LOG.error("Error collecting diagnostics for project %s: %s", projectName, e.getMessage()); //$NON-NLS-1$
-                return new DiagnosticsResult("/" + projectName, false, List.of(), 0, 0, 0); //$NON-NLS-1$
+                throw new IllegalStateException("Project diagnostics are unavailable: " + projectName, e); //$NON-NLS-1$
             }
         });
     }
@@ -807,10 +955,10 @@ public class EdtDiagnosticsCollector {
                 int warnings = (int) diagnostics.stream().filter(d -> d.severity() == Severity.WARNING).count();
                 int infos = diagnostics.size() - errors - warnings;
 
-                return new DiagnosticsResult("/workspace", false, diagnostics, errors, warnings, infos); //$NON-NLS-1$
+                return new DiagnosticsResult("/workspace", hasDirtyEditors(null, null), diagnostics, errors, warnings, infos); //$NON-NLS-1$
             } catch (Exception e) {
                 LOG.error("Error collecting diagnostics for workspace: %s", e.getMessage()); //$NON-NLS-1$
-                return new DiagnosticsResult("/workspace", false, List.of(), 0, 0, 0); //$NON-NLS-1$
+                throw new IllegalStateException("Workspace diagnostics are unavailable", e); //$NON-NLS-1$
             }
         });
     }
@@ -890,10 +1038,11 @@ public class EdtDiagnosticsCollector {
             String filePath,
             DiagnosticsQuery query,
             List<EdtDiagnostic> diagnostics,
-            Set<String> seen) {
+            Set<String> seen,
+            MarkerTimes times) {
 
         try {
-            IMarker[] markers = file.findMarkers(null, true, IResource.DEPTH_ZERO);
+            IMarker[] markers = file.findMarkers(IMarker.PROBLEM, true, IResource.DEPTH_ZERO);
             LOG.debug("Found %d markers for file %s", markers.length, filePath); //$NON-NLS-1$
 
             for (IMarker marker : markers) {
@@ -922,6 +1071,13 @@ public class EdtDiagnosticsCollector {
                 if (message.isBlank()) {
                     continue;
                 }
+                if (times != null) {
+                    try {
+                        times.add(marker.getCreationTime());
+                    } catch (CoreException e) {
+                        times.add(0);
+                    }
+                }
 
                 String snippet = query.includeSnippets()
                         ? getSnippetFromFile(file, line, charStart, charEnd)
@@ -931,6 +1087,9 @@ public class EdtDiagnosticsCollector {
                         filePath, line, charStart, charEnd, message, severity, markerType, snippet));
             }
         } catch (CoreException e) {
+            if (times != null) {
+                times.sourcesRead = false;
+            }
             LOG.error("Error finding markers: %s", e.getMessage()); //$NON-NLS-1$
         }
     }
@@ -946,7 +1105,7 @@ public class EdtDiagnosticsCollector {
                 : null;
 
         try {
-            IMarker[] markers = project.findMarkers(null, true, IResource.DEPTH_INFINITE);
+            IMarker[] markers = project.findMarkers(IMarker.PROBLEM, true, IResource.DEPTH_INFINITE);
             LOG.debug("Found %d workspace markers for project %s", markers.length, project.getName()); //$NON-NLS-1$
 
             int preLimit = getSoftScanLimit(query.maxItems(), 5);

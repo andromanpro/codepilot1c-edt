@@ -10,6 +10,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -18,6 +21,7 @@ import com.google.gson.JsonParser;
 
 import com.codepilot1c.core.agent.profiles.AgentCapability;
 import com.codepilot1c.core.agent.profiles.DynamicToolCapability;
+import com.codepilot1c.core.edt.development.AgentMetrics;
 import com.codepilot1c.core.evaluation.trace.TraceEventType;
 import com.codepilot1c.core.logging.VibeLogger;
 import com.codepilot1c.core.mcp.host.prompt.IMcpPromptProvider;
@@ -38,6 +42,7 @@ import com.codepilot1c.core.tools.ToolRegistry;
 import com.codepilot1c.core.tools.ToolRegistry.ToolResolution;
 import com.codepilot1c.core.tools.ToolResult;
 import com.codepilot1c.core.tools.surface.ToolSurfaceContext;
+import com.codepilot1c.runtime.agent.CancellationSource;
 
 /**
  * JSON-RPC method router for inbound MCP host requests.
@@ -45,17 +50,17 @@ import com.codepilot1c.core.tools.surface.ToolSurfaceContext;
 public class McpHostRequestRouter {
 
     private static final VibeLogger.CategoryLogger LOG = VibeLogger.forClass(McpHostRequestRouter.class);
-    private static final String SERVER_NAME = "EDT Agent Bridge"; //$NON-NLS-1$
-    private static final String SERVER_VERSION = "1.4.0"; //$NON-NLS-1$
+    private static final String SERVER_NAME = "CodePilot1C MCP Host"; //$NON-NLS-1$
+    private static final String SERVER_VERSION = "1.3.0"; //$NON-NLS-1$
     private static final ToolExecutionContext MCP_CONTEXT =
-            new ToolExecutionContext("mcp-host", AgentCapability.MUTATING, 0); //$NON-NLS-1$
+            ToolExecutionContext.directMcpHost();
     private static final List<String> SUPPORTED_PROTOCOLS = List.of(
         "2025-11-25", //$NON-NLS-1$
         "2025-06-18", //$NON-NLS-1$
         "2024-11-05" //$NON-NLS-1$
     );
 
-    private final Gson gson = new Gson();
+    private final Gson gson = new com.google.gson.GsonBuilder().setObjectToNumberStrategy(com.google.gson.ToNumberPolicy.BIG_DECIMAL).create();
     private final McpToolExposurePolicy exposurePolicy;
     private final List<IMcpResourceProvider> resourceProviders;
     private final IMcpPromptProvider promptProvider;
@@ -119,12 +124,13 @@ public class McpHostRequestRouter {
 
         Instant startedAt = Instant.now();
         String requestTraceId = writeMcpRequestTrace(request, session);
+        ToolCallMetric toolMetric = new ToolCallMetric();
         try {
             McpMessage response = switch (request.getMethod()) {
                 case "initialize" -> handleInitialize(request, session); //$NON-NLS-1$
                 case "notifications/initialized" -> handleInitialized(request, session); //$NON-NLS-1$
-                case "tools/list" -> ok(request, Map.of("tools", listTools())); //$NON-NLS-1$ //$NON-NLS-2$
-                case "tools/call" -> handleToolCall(request, session); //$NON-NLS-1$
+                case "tools/list" -> ok(request, Map.of("tools", "legacy".equals(asMap(request.getParams()).get("profile"))?listLegacyTools():listTools())); //$NON-NLS-1$ //$NON-NLS-2$
+                case "tools/call" -> handleToolCall(request, session, toolMetric); //$NON-NLS-1$
                 case "resources/list" -> ok(request, Map.of("resources", listResources(session))); //$NON-NLS-1$ //$NON-NLS-2$
                 case "resources/templates/list" -> ok(request, Map.of("resourceTemplates", List.of())); //$NON-NLS-1$ //$NON-NLS-2$
                 case "resources/read" -> handleResourceRead(request, session); //$NON-NLS-1$
@@ -134,12 +140,28 @@ public class McpHostRequestRouter {
                 case "shutdown" -> ok(request, Map.of()); //$NON-NLS-1$
                 default -> error(request, -32601, "Method not found: " + request.getMethod()); //$NON-NLS-1$
             };
+            if ("tools/call".equals(request.getMethod())) {
+                var params = asMap(request.getParams());
+                var payload = asMap(response.getResult());
+                AgentMetrics.record(toolMetric.operation, toolMetric.entry,
+                        gson.toJson(params).getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+                        gson.toJson(response.getResult()).getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+                        Duration.between(startedAt, Instant.now()).toMillis(),
+                        response.getError() != null || Boolean.TRUE.equals(payload.get("isError")));
+            }
             writeMcpResponseTrace(request, response, session, requestTraceId,
-                    Duration.between(startedAt, Instant.now()), null, null);
+                    Duration.between(startedAt, Instant.now()),
+                    "tools/call".equals(request.getMethod()) ? toolMetric.traceFields() : null, null);
             return response;
         } catch (Exception e) {
-            LOG.error("MCP host request handling error", e); //$NON-NLS-1$
-            McpMessage errorResponse = error(request, -32603, e.getMessage() != null ? e.getMessage() : "Internal error"); //$NON-NLS-1$
+            String reference = java.util.UUID.randomUUID().toString();
+            String logMessage = "MCP host request handling error, reference " + reference; //$NON-NLS-1$
+            if (isSensitiveTraceRequest(request)) {
+                LOG.error(logMessage + " [details omitted for sensitive tool]"); //$NON-NLS-1$
+            } else {
+                LOG.error(logMessage, e);
+            }
+            McpMessage errorResponse = error(request, -32603, "Internal error (reference " + reference + ")"); //$NON-NLS-1$
             writeMcpResponseTrace(request, errorResponse, session, requestTraceId,
                     Duration.between(startedAt, Instant.now()), null, e);
             return errorResponse;
@@ -181,7 +203,7 @@ public class McpHostRequestRouter {
         return notificationAck(request);
     }
 
-    private McpMessage handleToolCall(McpMessage request, McpHostSession session) {
+    private McpMessage handleToolCall(McpMessage request, McpHostSession session, ToolCallMetric metric) {
         Map<String, Object> params = asMap(request.getParams());
         String toolName = string(params.get("name")); //$NON-NLS-1$
         @SuppressWarnings("unchecked")
@@ -194,6 +216,45 @@ public class McpHostRequestRouter {
         }
 
         ToolRegistry registry = ToolRegistry.getInstance();
+        if(McpCompactSurface.isFacade(toolName)){
+            metric.entry = toolName;
+            try{
+                if(resolvePermissionDecision()!=PermissionDecision.ALLOW)return ok(request,toolError("Tool execution denied by permission policy"));
+                if(!exposurePolicy.isFacadeAllowed(toolName))return ok(request,toolError("Compact entry is not exposed"));
+                var legacy=compactCatalog();var invocation=McpCompactSurface.decode(toolName,arguments,legacy);
+                if (invocation.operation().equals("@help")) {
+                    metric.operation = "edt.help";
+                    return ok(request, toMcpToolResult(ToolResult.success(
+                            new Gson().toJson(McpCompactSurface.help(invocation.arguments(), legacy)))));
+                }
+                if(invocation.operation().equals("@route")){
+                    metric.operation = "route";
+                    // Every probe is backed by a currently exposed read-only operation.
+                    if(!exposurePolicy.isExposed("edt_infobase_state")||(McpRuntimeRouting.usesPythonProbe(invocation.arguments())&&!exposurePolicy.isExposed("edt_test_client")))return ok(request,toolError("Routing probes are not exposed"));
+                    var plan=McpRuntimeRouting.plan(invocation.arguments());
+                    if(plan.get("next_call") instanceof Map<?,?> next){
+                        @SuppressWarnings("unchecked") var nextArgs=(Map<String,Object>)next.get("arguments");
+                        var routed=McpCompactSurface.decode((String)next.get("tool"),nextArgs,legacy);
+                        if(routed.operation().equals("@help"))McpCompactSurface.help(routed.arguments(),legacy);
+                        if(!exposurePolicy.isFacadeAllowed((String)next.get("tool")))return ok(request,toolError("Required compact entry is not exposed"));
+                    }
+                    return ok(request,toMcpToolResult(ToolResult.success(new Gson().toJson(plan))));
+                }
+                toolName=invocation.operation();arguments=invocation.arguments();
+                metric.operation = toolName;
+            } catch (McpCompactSurface.HelpCorrection correction) {
+                var data = Map.of("message", correction.getMessage(), "next_call", correction.nextCall());
+                var payload = toolError("Compact request: " + new Gson().toJson(data));
+                payload.put("structuredContent", data);
+                return ok(request, payload);
+            } catch (Exception e) {
+                return ok(request, toolError("Compact request: " + e.getMessage()));
+            }
+        }
+        if (!registry.isToolModelFacing(toolName)) {
+            return ok(request, toMcpToolResult(
+                    ToolExecutionService.gsdDisabledResult(toolName)));
+        }
         if (!exposurePolicy.isExposed(toolName)) {
             return ok(request, toolError("Tool is not exposed: " + toolName)); //$NON-NLS-1$
         }
@@ -203,11 +264,7 @@ public class McpHostRequestRouter {
         if (tool == null) {
             return ok(request, toolError("Unknown tool: " + toolName)); //$NON-NLS-1$
         }
-
-        if (!registry.isToolModelFacing(toolName)) {
-            return ok(request, toMcpToolResult(
-                    ToolExecutionService.gsdDisabledResult(toolName)));
-        }
+        metric.operation = resolution.name();
 
         Instant startedAt = Instant.now();
         PermissionDecision decision = resolvePermissionDecision();
@@ -218,25 +275,47 @@ public class McpHostRequestRouter {
             return ok(request, toolError("Tool execution denied by permission policy: " + decision)); //$NON-NLS-1$
         }
 
+        if("edt_runtime_prepare".equals(toolName)){
+            try{for(String dependency:com.codepilot1c.core.edt.development.RuntimePreparationService.workspace().operations(arguments))
+                if(!exposurePolicy.isExposed(dependency))return ok(request,toolError("Preparation dependency is not exposed: "+dependency));
+            }catch(Exception e){return ok(request,toolError("Preparation request: "+e.getMessage()));}
+        }
+
         ToolResult toolResult;
         try {
-            int timeoutSeconds = "qa_run".equals(toolName) ? 3600 : 120; //$NON-NLS-1$
+            long timeoutSeconds = toolTimeoutSeconds(toolName, arguments);
+            CancellationSource cancellation = new CancellationSource();
             ToolCall call = new ToolCall(String.valueOf(request.getRawId()), toolName, null);
+            ToolExecutionContext executionContext = MCP_CONTEXT;
+            if (com.codepilot1c.core.gsd.GsdFeatureGate.isGsdTool(toolName)) {
+                if (!(arguments.get("project_path") instanceof String requestedProject)
+                        || session.getSessionId() == null || session.getSessionId().isBlank()) {
+                    throw new IllegalArgumentException("GSD requires an explicit open project and initialized MCP session");
+                }
+                String capturedProject = com.codepilot1c.core.tools.gsd.GsdProjectIdentityResolver.captureMcpProject(requestedProject);
+                executionContext = new ToolExecutionContext("mcp-host", AgentCapability.MUTATING, 0,
+                        capturedProject, "mcp:" + session.getSessionId());
+            }
             var dispatched = registry.getExecutionService().executeIfCurrent(
-                    call, arguments, null, null, MCP_CONTEXT, resolution);
+                    call, arguments, null, null, executionContext, resolution, cancellation);
             if (dispatched.isEmpty()) {
                 ToolResult stale = ToolExecutionService.staleResolutionResult(toolName);
                 writeMcpToolTrace(session, toolName, arguments, PermissionDecision.DENY,
                         stale, Duration.between(startedAt, Instant.now()), null);
                 return ok(request, toMcpToolResult(stale));
             }
-            toolResult = dispatched.get()
-                    .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
-                    .join();
+            toolResult = awaitTool(dispatched.get(), cancellation, timeoutSeconds);
         } catch (Exception e) {
             writeMcpToolTrace(session, toolName, arguments, decision, null,
                     Duration.between(startedAt, Instant.now()), e);
-            return ok(request, toolError("Tool execution failed: " + e.getMessage())); //$NON-NLS-1$
+            String message = e.getMessage();
+            if (e instanceof TimeoutException || e.getCause() instanceof TimeoutException) {
+                message = "[TOOL_TIMEOUT] " + toolName
+                        + " did not return a confirmed result before the deadline. Inspect the original operation before retrying.";
+            } else if (message == null || message.isBlank()) {
+                message = e.getClass().getSimpleName();
+            }
+            return ok(request, toolError("Tool execution failed: " + message)); //$NON-NLS-1$
         }
 
         Duration duration = Duration.between(startedAt, Instant.now());
@@ -245,6 +324,54 @@ public class McpHostRequestRouter {
         writeMcpToolTrace(session, toolName, arguments, decision, toolResult, duration, null);
 
         return ok(request, toMcpToolResult(toolResult));
+    }
+
+    static long toolTimeoutSeconds(String tool, Map<String, Object> arguments) {
+        if ("edt_infobase_state".equals(tool) && Boolean.TRUE.equals(arguments.get("delivery_identity"))
+                && Boolean.TRUE.equals(arguments.get("source_receipt"))) {
+            long captureMillis = com.codepilot1c.core.edt.development.SourceReceipt.budget().captureTimeoutMs();
+            return Math.max(120L, (captureMillis + 999L) / 1000L + 30L);
+        }
+        if ("run_yaxunit_tests".equals(tool) || "run_bsl_snippet".equals(tool)) {
+            try {
+                long nativeSeconds = com.codepilot1c.core.tools.workspace.RunYaxunitTestsTool.executionTimeoutSeconds(arguments);
+                long timeout = Math.max(120L, nativeSeconds * 2L + 30L);
+                if (arguments.containsKey("expected_delivery")) {
+                    long captureMillis = com.codepilot1c.core.edt.development.SourceReceipt.budget().captureTimeoutMs();
+                    long captureSeconds = (captureMillis + 999L) / 1000L;
+                    timeout = Math.max(timeout, nativeSeconds + captureSeconds * 2L + 30L);
+                }
+                return timeout;
+            } catch (com.codepilot1c.core.edt.runtime.EdtToolException invalidArgument) {
+                // The tool returns its existing structured validation error.
+                return 120L;
+            }
+        }
+        if ("qa_run".equals(tool)) return 3600L;
+        if ("edt_form_state".equals(tool) && "testclient".equals(arguments.get("transport"))) {
+            return Math.max(120L, (long) com.codepilot1c.core.edt.development.DirectClientTiming.replySeconds(arguments) + 5L);
+        }
+        return 120L;
+    }
+
+    static ToolResult awaitTool(CompletableFuture<ToolResult> operation, CancellationSource cancellation, long timeoutSeconds)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        try {
+            return operation.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException deadline) {
+            cancellation.cancel();
+            // Keep the original future available while the native tool confirms cleanup.
+            try {
+                return operation.get(15, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            }
+        } catch (InterruptedException interrupted) {
+            cancellation.cancel();
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        }
     }
 
     private PermissionDecision resolvePermissionDecision() {
@@ -295,7 +422,11 @@ public class McpHostRequestRouter {
         );
     }
 
-    private List<Map<String, Object>> listTools() {
+    private List<Map<String,Object>> compactCatalog(){return listLegacyTools(true).stream().filter(d->exposurePolicy.isFacadeAllowed("edt."+McpCompactSurface.group(d))).toList();}
+    private List<Map<String,Object>> listTools(){return McpCompactSurface.definitions(compactCatalog()).stream().filter(d->exposurePolicy.isFacadeAllowed((String)d.get("name"))).toList();}
+
+    private List<Map<String,Object>> listLegacyTools(){return listLegacyTools(false);}
+    private List<Map<String, Object>> listLegacyTools(boolean compact) {
         List<Map<String, Object>> out = new ArrayList<>();
         ToolRegistry registry = ToolRegistry.getInstance();
         ToolSurfaceContext surfaceContext = registry.createRuntimeSurfaceContext(
@@ -310,8 +441,13 @@ public class McpHostRequestRouter {
             item.put("name", tool.getName()); //$NON-NLS-1$
             item.put("description", effectiveTool.getDescription()); //$NON-NLS-1$
             item.put("inputSchema", parseSchema(effectiveTool.getParametersSchema())); //$NON-NLS-1$
-            addToolContractMetadata(item, tool,
-                    effectiveToolPolicy(resolution));
+            var policy=effectiveToolPolicy(resolution);
+            addToolContractMetadata(item, tool,policy);
+            if (compact) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> annotations = (Map<String, Object>) item.getOrDefault("annotations", Map.of());
+                item.put("_compact_read_only", Boolean.TRUE.equals(annotations.get("readOnlyHint")));
+            }
             out.add(item);
         }
         return out;
@@ -451,6 +587,18 @@ public class McpHostRequestRouter {
         return response;
     }
 
+    private boolean isSensitiveTraceRequest(McpMessage request) {
+        return request!=null && "tools/call".equals(request.getMethod()) && isSensitiveTraceTool(string(asMap(request.getParams()).get("name")));
+    }
+    private boolean isSensitiveTraceTool(String name) {
+        try {ITool tool=ToolRegistry.getInstance().resolveTool(name).tool();return tool==null || tool.getTags().contains("sensitive");}
+        catch(Exception | LinkageError e){return true;}
+    }
+    private static void redactSensitiveTrace(Map<String,Object> payload) {
+        for(String key:List.of("params","arguments","result","error","content","error_message","exception_type","exception_message"))payload.remove(key);
+        payload.put("content_omitted",true);
+    }
+
     private String writeMcpRequestTrace(McpMessage request, McpHostSession session) {
         if (session == null || session.getTraceSession() == null) {
             return null;
@@ -466,6 +614,7 @@ public class McpHostRequestRouter {
         payload.put("remote_address", session.getRemoteAddress()); //$NON-NLS-1$
         payload.put("request_path", session.getLastRequestPath()); //$NON-NLS-1$
         payload.put("request_count", Long.valueOf(session.getRequestCount())); //$NON-NLS-1$
+        if(isSensitiveTraceRequest(request))redactSensitiveTrace(payload);
         return session.getTraceSession().writeMcpEvent(TraceEventType.MCP_REQUEST, null, payload);
     }
 
@@ -487,6 +636,7 @@ public class McpHostRequestRouter {
             payload.put("exception_type", error.getClass().getSimpleName()); //$NON-NLS-1$
             payload.put("exception_message", error.getMessage()); //$NON-NLS-1$
         }
+        if(isSensitiveTraceRequest(request))redactSensitiveTrace(payload);
         session.getTraceSession().writeMcpEvent(TraceEventType.MCP_RESPONSE, parentEventId, payload);
     }
 
@@ -511,7 +661,18 @@ public class McpHostRequestRouter {
             payload.put("exception_type", error.getClass().getSimpleName()); //$NON-NLS-1$
             payload.put("exception_message", error.getMessage()); //$NON-NLS-1$
         }
+        if(isSensitiveTraceTool(toolName))redactSensitiveTrace(payload);
         session.getTraceSession().writeMcpEvent(TraceEventType.MCP_RESPONSE, null, payload);
+    }
+
+    private static final class ToolCallMetric {
+        private String operation = "unresolved";
+        private String entry;
+
+        Map<String, Object> traceFields() {
+            return entry == null ? Map.of("canonical_operation", operation)
+                    : Map.of("canonical_operation", operation, "mcp_entry", entry);
+        }
     }
 
     private record EffectiveToolPolicy(

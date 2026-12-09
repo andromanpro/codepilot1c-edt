@@ -62,9 +62,9 @@ public class RuntimeConfigurationLoaderTest {
 
     @Test
     public void portablePathsKeepPlatformConventions() {
-        assertEquals(java.nio.file.Path.of("/xdg/codepilot/runtime.properties"), //$NON-NLS-1$
+        assertEquals(Path.of("/xdg/codepilot/runtime.properties"), //$NON-NLS-1$
                 PortableConfigPath.resolve("Linux", Map.of("XDG_CONFIG_HOME", "/xdg"), "/project/user")); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
-        assertEquals(java.nio.file.Path.of("/project/user/Library/Application Support/CodePilot/runtime.properties"), //$NON-NLS-1$
+        assertEquals(Path.of("/project/user/Library/Application Support/CodePilot/runtime.properties"), //$NON-NLS-1$
                 PortableConfigPath.resolve("Mac OS X", Map.of(), "/project/user")); //$NON-NLS-1$ //$NON-NLS-2$
         String windows = PortableConfigPath.resolve("Windows 11", Map.of("APPDATA", "C:\\Users\\a\\AppData\\Roaming"), "C:\\Users\\a").toString(); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
         assertTrue(windows.contains("\\CodePilot\\runtime.properties")); //$NON-NLS-1$

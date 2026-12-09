@@ -17,13 +17,14 @@ import com.codepilot1c.core.model.ToolDefinition;
 import com.codepilot1c.core.tools.ITool;
 import com.codepilot1c.core.tools.ToolResult;
 import com.codepilot1c.core.tools.ToolRegistry;
+import com.codepilot1c.core.tools.metadata.EdtValidateRequestTool;
 
 public class ProviderNeutralToolSurfaceContributorTest {
 
     @Test
-    public void providerNeutralRewriteOverridesDescriptionAndSchemaForPriorityTools() {
+    public void providerNeutralRewriteDescribesPriorityToolAndPreservesItsOperationSchema() {
         ToolDefinition definition = ToolSurfaceAugmentor.defaultAugmentor().augment(
-                new StubTool("edt_validate_request", "raw", "{\"type\":\"object\",\"properties\":{\"payload\":{\"type\":\"object\"}}}"), //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+                new EdtValidateRequestTool(),
                 ToolSurfaceContext.builder()
                         .builtIn(true)
                         .category(ToolCategory.METADATA_MUTATION)

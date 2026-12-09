@@ -53,6 +53,24 @@ public final class VanessaMcpBridge {
             try{return work.call(client(endpoint,serverId));}catch(Exception second){second.addSuppressed(error);throw second;}
         }
     }
+    public Map<String,Object> verifyClient(String endpoint,String expectedHash)throws Exception {
+        return read(endpoint,null,client->{synchronized(client){return ClientBindingVerifier.verify(expectedHash,new ClientBindingVerifier.Backend(){
+            public Map<String,Object> state()throws Exception {
+                var result=invoke(client,"get_vanessa_automation_state",Map.of("format","json"));
+                if(!Boolean.TRUE.equals(result.get("success")))throw new IllegalStateException("Client state unavailable");
+                if(result.get("content") instanceof List<?> items && items.size()==1 && items.get(0) instanceof Map<?,?> item && item.get("data") instanceof JsonObject data)
+                    return Map.of("testClientConnected",data.has("testClientConnected")&&data.get("testClientConnected").getAsBoolean(),"testClientProfile",data.has("testClientProfile")?data.get("testClientProfile").getAsString():"");
+                throw new IllegalStateException("Unsupported client state response");
+            }
+            public String profiles()throws Exception {
+                var result=invoke(client,"manage_test_client_profiles",Map.of("action","get_list"));
+                if(!Boolean.TRUE.equals(result.get("success")))throw new IllegalStateException("Client profiles unavailable");
+                if(result.get("content") instanceof List<?> items && items.size()==1 && items.get(0) instanceof Map<?,?> item && item.get("text") instanceof String text)return text;
+                throw new IllegalStateException("Unsupported profiles response");
+            }
+            public Map<String,Object> process(long pid)throws Exception{return ClientBindingVerifier.localProcess(pid); }
+        });}});
+    }
     public Map<String,Object> catalog(String endpoint,String serverId) throws Exception {
         List<Map<String,Object>> result=new ArrayList<>();
         for(McpTool tool:read(endpoint,serverId,c->c.listTools().get(15,TimeUnit.SECONDS))) {
@@ -66,10 +84,26 @@ public final class VanessaMcpBridge {
         return read(endpoint,serverId,c->invoke(c,tool,arguments));
     }
     public synchronized Map<String,Object> action(String endpoint,String serverId,String tool,Map<String,Object> arguments,String idempotencyKey) throws Exception {
+        return actionInternal(endpoint,serverId,tool,arguments,idempotencyKey,null,null);
+    }
+    public synchronized Map<String,Object> actionGuarded(String endpoint,String tool,Map<String,Object> arguments,String key,String expectedWindow)throws Exception {
+        if(expectedWindow==null || expectedWindow.isBlank())throw new IllegalArgumentException("expected_window is required");
+        return actionInternal(endpoint,null,tool,arguments,key,expectedWindow,null);
+    }
+    public synchronized Map<String,Object> actionGuarded(String endpoint,String tool,Map<String,Object> arguments,String key,String expectedWindow,Map<String,Object> proof)throws Exception {
+        if(expectedWindow==null||expectedWindow.isBlank())throw new IllegalArgumentException("expected_window is required");
+        if(!proof.keySet().equals(Set.of("process_id","process_started_at","profile","base_identity_sha256","proof_kind")))throw new IllegalArgumentException("Invalid client binding");
+        return actionInternal(endpoint,null,tool,arguments,key,expectedWindow,proof);
+    }
+    private boolean clientMatches(String endpoint,Map<String,Object> proof){try{
+        var current=verifyClient(endpoint,(String)proof.get("base_identity_sha256"));
+        return Boolean.TRUE.equals(current.get("live_client_binding_verified"))&&TaskSessionService.fingerprint(proof).equals(TaskSessionService.fingerprint(AgentBrief.select(current,"process_id","process_started_at","profile","base_identity_sha256","proof_kind")));
+    }catch(Exception unavailable){return false;}}
+    private Map<String,Object> actionInternal(String endpoint,String serverId,String tool,Map<String,Object> arguments,String idempotencyKey,String expectedWindow,Map<String,Object> proof)throws Exception {
         if(!WRITE.contains(tool)){throw new IllegalArgumentException("Tool is not a supported semantic runtime action");}
         if(idempotencyKey==null || idempotencyKey.isBlank() || idempotencyKey.length()>200){throw new IllegalArgumentException("idempotency_key is required (max 200 characters)");}
         String endpointKey=serverId==null?localEndpoint(endpoint==null?"http://127.0.0.1:9874/mcp":endpoint):"configured:"+serverId;
-        String key=hash(endpointKey+"|"+idempotencyKey),fingerprint=hash(tool+"|"+GSON.toJson(new TreeMap<>(arguments)));
+        String key=hash(endpointKey+"|"+idempotencyKey),fingerprint=hash(tool+"|"+GSON.toJson(new TreeMap<>(arguments))+(expectedWindow==null?"":"|window:"+expectedWindow)+(proof==null?"":"|client:"+TaskSessionService.fingerprint(proof)));
         Reservation old=actions.get(key);
         if(old!=null){if(!old.fingerprint.equals(fingerprint)){throw new IllegalArgumentException("Idempotency key was used for a different action");}return Map.of("job_id",old.jobId,"replayed",true);}
         Path marker=storage().resolve(key+".json");
@@ -84,7 +118,12 @@ public final class VanessaMcpBridge {
         String job=BackgroundJobRegistry.getInstance().startJob("vanessa-runtime-action",()->{
             submitted.await();
             Map<String,Object> result;
-            try {result=invoke(connection,tool,arguments);}
+            try {
+                synchronized(connection){
+                    if(proof!=null&&!clientMatches(endpoint,proof))result=Map.of("success",false,"reason","live_client_binding_changed","action_dispatched",false);
+                    else result=guardedDispatch(expectedWindow,()->invoke(connection,"get_active_window_data",Map.of("type","window_caption")),()->{if(expectedWindow!=null)validateSemanticSchema(connection,tool,arguments);return invoke(connection,tool,arguments);});
+                }
+            }
             catch(Exception error){save(marker,Map.of("fingerprint",fingerprint,"outcome","unknown_or_failed","error",String.valueOf(error.getMessage())));throw error;}
             save(marker,Map.of("fingerprint",fingerprint,"result",result));
             if(Boolean.FALSE.equals(result.get("success"))){throw new IllegalStateException(GSON.toJson(result));}
@@ -93,6 +132,11 @@ public final class VanessaMcpBridge {
         actions.put(key,new Reservation(fingerprint,job));
         try{save(marker,Map.of("fingerprint",fingerprint,"job_id",job,"outcome","submitted"));}finally{submitted.countDown();}
         return Map.of("job_id",job,"state","queued","next_tool","edt_operation_status");
+    }
+    private static void validateSemanticSchema(McpClient client,String name,Map<String,Object> arguments) {
+        McpTool tool=client.getTools().stream().filter(t->name.equals(t.getName())).findFirst().orElseThrow(()->new IllegalArgumentException("Vanessa tool is unavailable; inspect edt_runtime_catalog: "+name));
+        JsonObject schema=tool.getInputSchema();if(schema==null || !schema.has("properties"))throw new IllegalStateException("Missing Vanessa schema; inspect edt_runtime_catalog");
+        for(String key:arguments.keySet())if(!schema.getAsJsonObject("properties").has(key))throw new IllegalArgumentException("Installed Vanessa lacks parameter: "+key);
     }
     private Map<String,Object> invoke(McpClient client,String name,Map<String,Object> arguments) throws Exception {
         McpTool tool=client.getTools().stream().filter(t->name.equals(t.getName())).findFirst().orElseThrow(()->new IllegalArgumentException("Vanessa tool is unavailable; inspect edt_runtime_catalog: "+name));
@@ -118,6 +162,10 @@ public final class VanessaMcpBridge {
             result.put("postcondition",verified?"verified":"failed_or_unverified");result.put("test_client_connected",actual==null?"unknown":actual);
         }
         result.put("success",success);result.put("tool",name);result.put("content",content);result.put("strategy","vanessa-native-mcp");return result;
+    }
+    static Map<String,Object> guardedDispatch(String expectedWindow,java.util.concurrent.Callable<Map<String,Object>> observe,java.util.concurrent.Callable<Map<String,Object>> write)throws Exception {
+        if(expectedWindow!=null && !expectedWindow.equals(RuntimeFormService.windowText(observe.call())))return Map.of("success",false,"reason","active_window_changed","action_dispatched",false);
+        return write.call();
     }
     static JsonElement parseJson(String text){if(text==null || !text.stripLeading().startsWith("{")){return null;}try{return JsonParser.parseString(text);}catch(JsonParseException malformed){return null;}}
     static boolean isSuccessful(McpToolResult result){

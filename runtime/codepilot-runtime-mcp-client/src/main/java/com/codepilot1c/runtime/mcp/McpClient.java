@@ -49,7 +49,7 @@ public final class McpClient implements AutoCloseable {
                 HttpClient.newBuilder().connectTimeout(config.connectTimeout()).build());
     }
 
-    McpClient(McpClientConfig config, HttpClient httpClient) {
+    public McpClient(McpClientConfig config, HttpClient httpClient) {
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.httpClient = java.util.Objects.requireNonNull(httpClient, "httpClient");
     }

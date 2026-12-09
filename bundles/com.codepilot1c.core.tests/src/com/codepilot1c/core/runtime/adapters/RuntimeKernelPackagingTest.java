@@ -9,6 +9,7 @@ package com.codepilot1c.core.runtime.adapters;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -32,7 +33,7 @@ public class RuntimeKernelPackagingTest {
             "com/codepilot1c/runtime/spi/SecretStore.class"); //$NON-NLS-1$
 
     @Test
-    public void coreBundleContainsKernelJarOnBundleClassPath() throws IOException {
+    public void coreBundleContainsTheRuntimeRequiredByItsPackaging() throws IOException {
         Path coreBundle = Path.of(System.getProperty("core.bundle.path")); //$NON-NLS-1$
         assertTrue("Core bundle was not built: " + coreBundle, Files.isRegularFile(coreBundle)); //$NON-NLS-1$
 
@@ -41,6 +42,17 @@ public class RuntimeKernelPackagingTest {
             assertNotNull(manifest);
             String bundleClassPath = manifest.getMainAttributes().getValue("Bundle-ClassPath"); //$NON-NLS-1$
             assertNotNull(bundleClassPath);
+            String name = manifest.getMainAttributes().getValue("Bundle-Name"); //$NON-NLS-1$
+            if (name != null && name.startsWith("EDT Agent Bridge")) { //$NON-NLS-1$
+                assertTrue(bundleClassPath.startsWith(".,")); //$NON-NLS-1$
+                assertFalse(bundleClassPath.contains(EMBEDDED_KERNEL));
+                assertNull(bundle.getJarEntry(EMBEDDED_KERNEL));
+                for (String runtimeClass : KERNEL_CLASSES) {
+                    assertNotNull("Bridge runtime class must be available at the root: " + runtimeClass, //$NON-NLS-1$
+                            bundle.getJarEntry(runtimeClass));
+                }
+                return;
+            }
             assertTrue(bundleClassPath.contains(EMBEDDED_KERNEL));
             String exportedPackages = manifest.getMainAttributes().getValue("Export-Package"); //$NON-NLS-1$
             assertNotNull(exportedPackages);

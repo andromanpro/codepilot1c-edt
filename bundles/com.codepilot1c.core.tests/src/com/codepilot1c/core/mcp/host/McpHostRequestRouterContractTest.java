@@ -3,6 +3,7 @@ package com.codepilot1c.core.mcp.host;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,28 @@ import com.codepilot1c.core.mcp.model.McpResource;
 import com.codepilot1c.core.mcp.model.McpResourceContent;
 
 public class McpHostRequestRouterContractTest {
+    @Test
+    public void internalFailureReturnsAnErrorReferenceWithoutTheExceptionText() {
+        IMcpPromptProvider failingPrompts = new IMcpPromptProvider() {
+            @Override public List<McpPrompt> listPrompts() {
+                throw new IllegalStateException("fixture internal path C:/private/workspace");
+            }
+            @Override public Optional<McpPromptResult> getPrompt(String name, Map<String, Object> arguments) {
+                return Optional.empty();
+            }
+        };
+        var router = new McpHostRequestRouter(new AllowAllExposurePolicy(), List.of(), failingPrompts,
+                McpHostConfig.MutationPolicy.ALLOW);
+        var request = new McpMessage();
+        request.setId("prompts-1");
+        request.setMethod("prompts/list");
+        var response = router.route(request, new McpHostSession("contract-test"));
+
+        assertTrue(response.isErrorResponse());
+        assertEquals(-32603, response.getError().getCode());
+        assertTrue(response.getError().getMessage().matches("Internal error \\(reference [a-f0-9-]{36}\\)"));
+    }
+
 
     @Test
     public void preservesLegacyInitializeFieldsAndAddsOptionalExperimentalBlock() {
@@ -46,7 +69,7 @@ public class McpHostRequestRouterContractTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> result = (Map<String, Object>) response.getResult();
         assertEquals("2025-06-18", result.get("protocolVersion")); //$NON-NLS-1$
-        assertEquals(Map.of("name", "EDT Agent Bridge", "version", "1.4.0"), result.get("serverInfo")); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+        assertEquals(Map.of("name", "CodePilot1C MCP Host", "version", "1.3.0"), result.get("serverInfo")); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
         assertNotNull(result.get("capabilities")); //$NON-NLS-1$
 
         @SuppressWarnings("unchecked")

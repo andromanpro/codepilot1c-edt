@@ -301,6 +301,7 @@ public class EdtTraceExportTool extends AbstractTool {
             case LANGUAGE -> "languages"; //$NON-NLS-1$
             case STYLE -> "styles"; //$NON-NLS-1$
             case STYLE_ITEM -> "styleItems"; //$NON-NLS-1$
+            case PALETTE_COLOR -> "paletteColors"; //$NON-NLS-1$
             case SESSION_PARAMETER -> "sessionParameters"; //$NON-NLS-1$
             case SETTINGS_STORAGE -> "settingsStorages"; //$NON-NLS-1$
             case XDTO_PACKAGE -> "xdtoPackages"; //$NON-NLS-1$

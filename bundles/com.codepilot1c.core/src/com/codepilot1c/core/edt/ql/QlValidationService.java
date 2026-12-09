@@ -6,13 +6,18 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.eclipse.core.resources.IProject;
 import org.eclipse.emf.common.util.URI;
 import org.eclipse.emf.ecore.resource.Resource;
 import org.eclipse.emf.ecore.resource.ResourceSet;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.ui.PlatformUI;
 import org.eclipse.xtext.resource.IResourceServiceProvider;
 import org.eclipse.xtext.ui.resource.IResourceSetProvider;
 import org.eclipse.xtext.util.CancelIndicator;
@@ -25,6 +30,8 @@ import com._1c.g5.v8.dt.ql.dcs.resource.QlDcsResource;
 import com.codepilot1c.core.edt.ast.EdtAstErrorCode;
 import com.codepilot1c.core.edt.ast.EdtAstException;
 import com.codepilot1c.core.edt.ast.EdtServiceGateway;
+import com.codepilot1c.core.internal.HeadlessModeSignal;
+import com.codepilot1c.runtime.agent.CancellationToken;
 
 /**
  * Validates 1C:Enterprise query-language text against an EDT project.
@@ -55,6 +62,18 @@ public class QlValidationService {
     }
 
     public QlValidationResult validate(QlValidationRequest request) {
+        return validate(request, CancellationToken.none());
+    }
+
+    public QlValidationResult validate(QlValidationRequest request, CancellationToken cancellation) {
+        requireActive(cancellation);
+        if (Boolean.getBoolean(HeadlessModeSignal.HEADLESS_PROPERTY)
+                || HeadlessModeSignal.APPLICATION_ID.equals(
+                        System.getProperty(HeadlessModeSignal.ECLIPSE_APPLICATION_PROPERTY))) {
+            throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
+                    "Query validation requires the EDT workbench. In headless mode, verify the query in the test infobase.",
+                    false);
+        }
         IProject project = gateway.resolveProject(request.getProjectName());
         if (project == null || !project.exists()) {
             throw new EdtAstException(EdtAstErrorCode.PROJECT_NOT_FOUND,
@@ -64,29 +83,47 @@ public class QlValidationService {
             throw new EdtAstException(EdtAstErrorCode.PROJECT_NOT_READY,
                     "Project is closed: " + request.getProjectName(), true); //$NON-NLS-1$
         }
-        return onUiThread(() -> analyze(project, request.getQueryText(), request.isDcsMode()));
+        if (!PlatformUI.isWorkbenchRunning()) {
+            throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE, "The EDT workbench is unavailable.", true);
+        }
+        Display display = PlatformUI.getWorkbench().getDisplay();
+        if (display == null || display.isDisposed()) {
+            throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE, "The EDT display is unavailable.", true);
+        }
+        Supplier<QlValidationResult> analysis =
+                () -> analyze(project, request.getQueryText(), request.isDcsMode(), cancellation);
+        return Display.getCurrent() == display ? analysis.get() : awaitDispatch(display::asyncExec, analysis, cancellation);
     }
 
-    private QlValidationResult onUiThread(java.util.function.Supplier<QlValidationResult> body) {
-        if (Display.getCurrent() != null) {
-            return body.get();
-        }
-        AtomicReference<QlValidationResult> result = new AtomicReference<>();
-        AtomicReference<RuntimeException> failure = new AtomicReference<>();
-        Display.getDefault().syncExec(() -> {
+    static <T> T awaitDispatch(Consumer<Runnable> dispatch, Supplier<T> analysis, CancellationToken cancellation) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        try (var registration = cancellation.onCancel(() -> result.cancel(false))) {
+            requireActive(cancellation);
+            dispatch.accept(() -> {
+                if (result.isDone() || cancellation.isCancelled()) return;
+                try {
+                    result.complete(analysis.get());
+                } catch (RuntimeException | Error failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
             try {
-                result.set(body.get());
-            } catch (RuntimeException e) {
-                failure.set(e);
+                return result.join();
+            } catch (CompletionException failure) {
+                if (failure.getCause() instanceof RuntimeException cause) throw cause;
+                if (failure.getCause() instanceof Error cause) throw cause;
+                throw failure;
             }
-        });
-        if (failure.get() != null) {
-            throw failure.get();
         }
-        return result.get();
     }
 
-    private QlValidationResult analyze(IProject project, String queryText, boolean dcsMode) {
+    private static void requireActive(CancellationToken cancellation) {
+        if (cancellation.isCancelled()) throw new CancellationException("Query validation was cancelled.");
+    }
+
+    private QlValidationResult analyze(IProject project, String queryText, boolean dcsMode,
+            CancellationToken cancellation) {
+        requireActive(cancellation);
         Resource resource = null;
         try {
             IResourceServiceProvider services = IResourceServiceProvider.Registry.INSTANCE
@@ -108,7 +145,7 @@ public class QlValidationService {
                 throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
                         "No QlDcs resource factory is registered.", true); //$NON-NLS-1$
             }
-            applyDcsMode(resource, dcsMode);
+            configureQueryResource(resource, dcsMode);
 
             try (InputStream input = new ByteArrayInputStream(queryText.getBytes(StandardCharsets.UTF_8))) {
                 resource.load(input, null);
@@ -117,7 +154,9 @@ public class QlValidationService {
             List<QlIssue> issues = new ArrayList<>();
             collect(resource.getErrors(), "ERROR", issues); //$NON-NLS-1$
             collect(resource.getWarnings(), "WARNING", issues); //$NON-NLS-1$
-            collectSemantic(services, resource, issues);
+            requireActive(cancellation);
+            collectSemantic(services, resource, issues, cancellation::isCancelled);
+            requireActive(cancellation);
 
             int errors = count(issues, "ERROR"); //$NON-NLS-1$
             int warnings = count(issues, "WARNING"); //$NON-NLS-1$
@@ -129,6 +168,7 @@ public class QlValidationService {
             throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
                     "Failed to read query text: " + e.getMessage(), true, e); //$NON-NLS-1$
         } catch (RuntimeException e) {
+            requireActive(cancellation);
             throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
                     "Query validation failed: " + e.getMessage(), true, e); //$NON-NLS-1$
         } finally {
@@ -143,19 +183,30 @@ public class QlValidationService {
                 true);
     }
 
-    private void applyDcsMode(Resource resource, boolean dcsMode) {
-        if (resource instanceof QlDcsResource qlDcsResource) {
-            qlDcsResource.addOptions("DcsValidationModeOption", dcsMode); //$NON-NLS-1$
-            qlDcsResource.setPreComputeAnnounceAlias(dcsMode);
+    private void configureQueryResource(Resource resource, boolean dcsMode) {
+        if (!(resource instanceof QlDcsResource queryResource)) {
+            throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
+                    "The resource factory did not create an EDT query resource.", true); //$NON-NLS-1$
         }
+        var project = queryResource.getV8Project();
+        if (project == null || project.getDtProject() == null) {
+            throw new EdtAstException(EdtAstErrorCode.PROJECT_NOT_READY,
+                    "The EDT project model is unavailable for query validation.", true); //$NON-NLS-1$
+        }
+        queryResource.setDtProject(project.getDtProject());
+        // Use the same combined metadata scope as EDT's query designer.
+        queryResource.setParentScopeAware(true);
+        queryResource.addOptions(QlDcsResource.DCS_VALIDATION_MODE_OPTION, dcsMode);
+        queryResource.setPreComputeAnnounceAlias(dcsMode);
     }
 
-    private void collectSemantic(IResourceServiceProvider services, Resource resource, List<QlIssue> issues) {
+    private void collectSemantic(IResourceServiceProvider services, Resource resource, List<QlIssue> issues,
+            CancelIndicator cancellation) {
         IResourceValidator validator = services.get(IResourceValidator.class);
         if (validator == null) {
             return;
         }
-        for (Issue issue : validator.validate(resource, CheckMode.ALL, CancelIndicator.NullImpl)) {
+        for (Issue issue : validator.validate(resource, CheckMode.ALL, cancellation)) {
             issues.add(new QlIssue(
                     severityOf(issue),
                     issue.getMessage(),

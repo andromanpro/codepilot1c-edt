@@ -14,6 +14,7 @@ public record DcsListNodesResult(
         int offset,
         int limit,
         boolean hasMore,
-        List<DcsNodeItem> items
+        List<DcsNodeItem> items,
+        String revision
 ) {
 }

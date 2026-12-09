@@ -28,8 +28,8 @@ import com._1c.g5.v8.dt.metadata.mdclass.ScriptVariant;
  * platform-defined command parameter, so its directive and signature are explicit.</p>
  *
  * <p>The directive is derived ONLY from {@link Event#isServerCallWithContextNotAllowed()}
- * and {@link Event#environments()} — never from the event name or any name-suffix
- * heuristic (STUB-02). This class MUST NOT import any workbench-UI-tier event/directive
+ * and {@link Event#environments()}, with the native editor's rule for resolved form events
+ * that require server handlers. This class MUST NOT import any workbench-UI-tier event/directive
  * type (core-independent-of-UI rule), and MUST NOT reference any extension
  * (Расширения) construct — that is Phase 8.</p>
  */
@@ -112,12 +112,18 @@ public class BslHandlerStubGenerator {
      * all-clients-capable yields {@code AT_SERVER}; every other case (client-only, mixed,
      * unset/ALL) yields {@code AT_CLIENT}.</p>
      *
-     * <p>No event-name-suffix branch exists anywhere in this method — this is a hard
-     * requirement of STUB-02.</p>
+     * <p>The EDT form editor also recognizes the resolved platform event's canonical name.
+     * Some server events advertise both environments, so their directive cannot be determined
+     * from environments alone.</p>
      */
     private Directive resolveDirective(Event event) {
-        if (event.isServerCallWithContextNotAllowed()) {
+        if (event.isServerCallWithContextNotAllowed() || isOnGetDataAtServer(event)) {
             return Directive.AT_SERVER_NO_CONTEXT;
+        }
+        String name = event.getName();
+        if (name != null && (name.endsWith("AtServer") || "OnComposeResult".equals(name) //$NON-NLS-1$ //$NON-NLS-2$
+                || "AfterComposeResult".equals(name))) { //$NON-NLS-1$
+            return Directive.AT_SERVER;
         }
         Environments envs = event.environments();
         if (envs == null || envs.isEmpty()) {
@@ -211,8 +217,7 @@ public class BslHandlerStubGenerator {
     }
 
     /**
-     * Directive kind — derivation source is exclusively {@link Event#isServerCallWithContextNotAllowed()}
-     * and {@link Event#environments()}, never the event name.
+     * Directive kind selected for the resolved platform event.
      */
     private enum Directive {
         AT_CLIENT,

@@ -21,6 +21,27 @@ public final class InfobaseWorkflow implements AutoCloseable {
         }
         return keys;
     }
+    /** Share the base lease with server control and honor an explicit stop. */
+    public static InfobaseWorkflow useInfobase(String project, InfobaseReference base) throws java.io.IOException {
+        var lease = new InfobaseWorkflow(resourceKeys(project, base), progress -> { });
+        try {
+            com.codepilot1c.core.edt.observability.StandaloneServerHold.requireAvailable(base);
+            return lease;
+        } catch (java.io.IOException | RuntimeException failure) {
+            lease.close();
+            throw failure;
+        }
+    }
+
+    public static List<String> projectsOwnedByAnotherThread(List<String> projects) {
+        synchronized (ACTIVE) {
+            return projects.stream().filter(project -> {
+                var owner = ACTIVE.get("project:" + project);
+                return owner != null && owner.thread != Thread.currentThread();
+            }).toList();
+        }
+    }
+
     private final List<String> keys;
     private final List<Map<String,Object>> history=new ArrayList<>();
     private final Consumer<Map<String,Object>> progress;

@@ -13,10 +13,16 @@ public record PlatformDocumentationRequest(
         PlatformMemberFilter memberFilter,
         String contains,
         int limit,
-        int offset
+        int offset,
+        String globalName
 ) {
     private static final int DEFAULT_LIMIT = 100;
     private static final int MAX_LIMIT = 500;
+
+    public PlatformDocumentationRequest(String projectName, String typeName, String language,
+            PlatformMemberFilter memberFilter, String contains, int limit, int offset) {
+        this(projectName, typeName, language, memberFilter, contains, limit, offset, null);
+    }
 
     public static PlatformDocumentationRequest fromParameters(Map<String, Object> parameters) {
         String projectName = asString(parameters.get("project")); //$NON-NLS-1$
@@ -26,6 +32,7 @@ public record PlatformDocumentationRequest(
         String contains = asString(parameters.get("contains")); //$NON-NLS-1$
         int limit = asInt(parameters.get("limit"), DEFAULT_LIMIT); //$NON-NLS-1$
         int offset = asInt(parameters.get("offset"), 0); //$NON-NLS-1$
+        String globalName = asString(parameters.get("global_name")); //$NON-NLS-1$
 
         PlatformDocumentationRequest request = new PlatformDocumentationRequest(
                 projectName,
@@ -34,7 +41,8 @@ public record PlatformDocumentationRequest(
                 filter,
                 contains,
                 limit,
-                offset);
+                offset,
+                globalName);
         request.validate();
         return request;
     }
@@ -54,6 +62,12 @@ public record PlatformDocumentationRequest(
             throw new PlatformDocumentationException(
                     PlatformDocumentationErrorCode.INVALID_REQUEST,
                     "Parameter 'offset' must be >= 0", false); //$NON-NLS-1$
+        }
+        if (globalName != null && (globalName.isBlank() || typeName != null || contains != null)) {
+            throw new PlatformDocumentationException(
+                    PlatformDocumentationErrorCode.INVALID_REQUEST,
+                    "'global_name' must be a non-blank exact name and cannot be combined with 'type_name' or 'contains'.", //$NON-NLS-1$
+                    false);
         }
     }
 

@@ -49,12 +49,12 @@ public final class ProviderNeutralToolSurfaceRewriteContributor implements ToolS
             case "git_mutate" -> "Выполняет разрешённые git-изменения. Для существующего EDT проекта передавай project_name, а для init/create/clone обязательно указывай repo_path."; //$NON-NLS-1$
             case "git_clone_and_import_project" -> "Clone a git repository and import an existing Eclipse/EDT project from it into the workspace. Prefer it only when both clone and workspace import are required in one step."; //$NON-NLS-1$
             case "import_project_from_infobase" -> "Create a new EDT project by exporting configuration from the infobase associated with an existing EDT project. Use dry_run first when runtime or infobase availability is uncertain."; //$NON-NLS-1$
-            case "edt_content_assist" -> "Return EDT AST-aware content assist for a BSL position. Prefer it over grep when you need semantic completions or symbol-aware editing help."; //$NON-NLS-1$
-            case "edt_find_references" -> "Find semantic references for metadata objects or EDT-resolved symbols. Prefer it over raw text search for usage questions."; //$NON-NLS-1$
+            case "edt_content_assist" -> "Return native editor completions for a BSL position in a running EDT workbench. In headless mode use bsl_scope_members or inspect_platform_reference."; //$NON-NLS-1$
+            case "edt_find_references" -> "Find semantic references to metadata. Use mode=register_map for an accumulation register's recorders, source evidence and Mermaid."; //$NON-NLS-1$
             case "edt_metadata_details" -> "Read structured EDT metadata details for one or more object FQNs. Use it for configuration structure, not for platform-language reference."; //$NON-NLS-1$
             case "scan_metadata_index" -> "List a stable page of top-level metadata objects in an EDT configuration with scope and name filters. When hasMore is true, pass nextOffset as offset to fetch the next page."; //$NON-NLS-1$
             case "edt_field_type_candidates" -> "List valid EDT type candidates for a metadata field such as type. Use it to resolve diagnostics about missing or invalid types."; //$NON-NLS-1$
-            case "inspect_platform_reference" -> "Read EDT platform-language documentation for builtin types, methods, and properties. Use it for platform API questions, not configuration metadata."; //$NON-NLS-1$
+            case "inspect_platform_reference" -> "Look up a global 1C function or property by exact Russian or English global_name in the project's EDT platform index. Use type_name and optional contains for built-in type members."; //$NON-NLS-1$
             case "bsl_symbol_at_position" -> "Resolve the semantic BSL symbol at a source position, including its kind and owning container."; //$NON-NLS-1$
             case "bsl_type_at_position" -> "Resolve the inferred BSL type at a source position. Use it instead of guessing expression types from text."; //$NON-NLS-1$
             case "bsl_scope_members" -> "List members available in scope at a BSL position. Use it when you need semantic completion candidates or visible API surface."; //$NON-NLS-1$
@@ -70,9 +70,10 @@ public final class ProviderNeutralToolSurfaceRewriteContributor implements ToolS
             case "ensure_module_artifact" -> "Ensure that a metadata-owned BSL module artifact exists and return its path. Use it after edt_validate_request and before edit_file or write_file when changing object-owned module code."; //$NON-NLS-1$
             case "update_metadata" -> "Применяет изменения свойств через BM API. Формат: {\"set\":{\"field\":\"value\"}}. Для EventSubscription.source: {\"set\":{\"source\":{\"types\":[\"TaskObject.X\"]}}}. НЕ используй: subsystems, name. После изменений запусти диагностику."; //$NON-NLS-1$
             case "mutate_form_model" -> "Изменяет форму через operations:[{op:...}]. " //$NON-NLS-1$
-                    + "op: add_field|add_group|add_command|add_button|set_item|remove_item|move_item|set_form_props. " //$NON-NLS-1$
+                    + "op: add_field|add_group|add_command|set_command|add_button|set_item|remove_item|move_item|set_form_props. " //$NON-NLS-1$
                     + "add_field: ОБЯЗАТЕЛЬНО name+data_path, field_type=LABEL_FIELD|INPUT_FIELD. " //$NON-NLS-1$
                     + "add_command: name+action(обработчик)+title; процедура action создаётся автоматически, не пиши её отдельно через write_file. add_button: name+command_name(ссылка на команду), parent автоматически=CommandBar. " //$NON-NLS-1$
+                    + "set_command: name или command_id + set:{action:'ИмяСуществующейПроцедуры'}. Меняет привязку команды формы, модуль BSL сохраняется. " //$NON-NLS-1$
                     + "set_item: ОБЯЗАТЕЛЬНО item_id(число) ИЛИ item_name(строка) + set:{...}. НЕ используй id или name вместо item_id/item_name. " //$NON-NLS-1$
                     + "Родитель: parent_item_id(число) ИЛИ parent_item_name(строка). НЕ используй parent_id или parent. " //$NON-NLS-1$
                     + "Сначала вызови inspect_form_layout чтобы узнать ID элементов. " //$NON-NLS-1$

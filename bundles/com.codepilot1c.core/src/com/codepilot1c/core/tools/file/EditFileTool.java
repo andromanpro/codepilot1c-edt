@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 package com.codepilot1c.core.tools.file;
+import com.codepilot1c.core.session.AgentSourceChange;
 import com.codepilot1c.core.tools.ToolResult;
 import com.codepilot1c.core.tools.ToolParameters;
 import com.codepilot1c.core.tools.ToolMeta;
@@ -32,10 +33,15 @@ import org.eclipse.core.runtime.CoreException;
 import org.eclipse.core.runtime.NullProgressMonitor;
 import org.eclipse.core.runtime.Path;
 
+import com.codepilot1c.core.diagnostics.BslSilentTypeLinter;
 import com.codepilot1c.core.edit.EditBlock;
 import com.codepilot1c.core.edit.FileEditApplier;
+import com.codepilot1c.core.edt.metadata.MetadataOperationException;
+import com.codepilot1c.core.edt.metadata.SupportLockGuard;
 import com.codepilot1c.core.edit.FuzzyMatcher;
 import com.codepilot1c.core.edit.MatchResult;
+import com.codepilot1c.core.edit.MatchStrategy;
+import com.codepilot1c.core.edit.ReplacementShapeSafety;
 import com.codepilot1c.core.edit.SearchReplaceFormat;
 import com.codepilot1c.core.edt.ast.BmSyncHelper;
 import com.codepilot1c.core.logging.LogSanitizer;
@@ -87,12 +93,28 @@ public class EditFileTool extends AbstractTool {
                     },
                     "allow_metadata_descriptor_edit": {
                         "type": "boolean",
-                        "description": "Аварийный override: разрешить редактирование .mdo (не рекомендуется, используйте только когда BM API не покрывает кейс)."
+                        "description": "Аварийный override: разрешить редактирование .mdo и командного интерфейса .cmi (не рекомендуется, используйте только когда BM API не покрывает кейс; для .cmi есть inspect_command_interface/mutate_command_interface)."
+                    },
+                    "allow_supported_object_edit": {
+                        "type": "boolean",
+                        "description": "Явное согласие править файл объекта типовой конфигурации, находящегося на поддержке с замком (антипаттерн #70). По умолчанию false: правка файлов типового объекта с запретом изменений отклоняется — доработка выполняется расширением."
                     }
                 },
                 "required": ["path"]
             }
             """; //$NON-NLS-1$
+
+    private final IWorkspaceRoot workspaceRootOverride;
+    private final IProject projectOverride;
+
+    public EditFileTool() {
+        this(null, null);
+    }
+
+    EditFileTool(IWorkspaceRoot workspaceRootOverride, IProject projectOverride) {
+        this.workspaceRootOverride = workspaceRootOverride;
+        this.projectOverride = projectOverride;
+    }
 
     private final FuzzyMatcher fuzzyMatcher = new FuzzyMatcher();
     private final SearchReplaceFormat searchReplaceFormat = new SearchReplaceFormat();
@@ -137,6 +159,7 @@ public class EditFileTool extends AbstractTool {
             String edits = params.optString("edits", null); //$NON-NLS-1$
             boolean create = params.optBoolean("create", false); //$NON-NLS-1$
             boolean allowMetadataDescriptorEdit = params.optBoolean("allow_metadata_descriptor_edit", false); //$NON-NLS-1$
+            boolean allowSupportedObjectEdit = params.optBoolean(SupportLockGuard.PARAMETER_NAME, false);
 
             LOG.debug("edit_file: path=%s, hasContent=%b, hasOldText=%b, hasEdits=%b, create=%b", //$NON-NLS-1$
                     LogSanitizer.truncatePath(pathStr), content != null, oldText != null, edits != null, create);
@@ -154,6 +177,14 @@ public class EditFileTool extends AbstractTool {
                     }
                     LOG.warn("edit_file: аварийный override .mdo включен для %s", normalizedPath); //$NON-NLS-1$
                 }
+                if (EdtModelFileGuard.isCommandInterfacePath(normalizedPath)) {
+                    if (!allowMetadataDescriptorEdit) {
+                        LOG.warn("edit_file: заблокирована прямая правка командного интерфейса без override: %s", normalizedPath); //$NON-NLS-1$
+                        return ToolResult.failure(
+                                EdtModelFileGuard.commandInterfaceRefusal("allow_metadata_descriptor_edit")); //$NON-NLS-1$
+                    }
+                    LOG.warn("edit_file: аварийный override .cmi включен для %s", normalizedPath); //$NON-NLS-1$
+                }
 
                 // FORM/DCS/TEMPLATE artifacts are structured EDT files and must be changed through semantic tools.
                 if (isStructuredEdtArtifactPath(normalizedPath)) {
@@ -168,12 +199,14 @@ public class EditFileTool extends AbstractTool {
                 // Find or create file in workspace
                 IFile file = findWorkspaceFile(normalizedPath, context);
 
-                if (file == null || !file.exists()) {
+                boolean initialCreation = file != null && context != null && context.initialFileCreation() != null
+                        && context.initialFileCreation().requiresCreation(file.getLocation().toFile().toPath());
+                if (file == null || !file.exists() || initialCreation) {
                     IFile newFile = create ? findWorkspaceFileHandle(normalizedPath, context) : null;
                     if (content != null && isProjectRootCodeMd(newFile)) {
                         LOG.info("edit_file: создание Code.md в корне проекта %s", //$NON-NLS-1$
                                 newFile.getProject().getName());
-                        return createContent(newFile, content);
+                        return createContent(newFile, content, context);
                     }
 
                     LOG.warn("edit_file: файл не найден: %s", pathStr); //$NON-NLS-1$
@@ -187,6 +220,15 @@ public class EditFileTool extends AbstractTool {
 
                 if (create) {
                     LOG.warn("edit_file: параметр create=true игнорируется и запрещен"); //$NON-NLS-1$
+                }
+
+                // Antipattern #70 gate: files of a vendor object on support with the
+                // lock are refused without the explicit consent flag.
+                try {
+                    SupportLockGuard.checkWorkspaceFile(file, allowSupportedObjectEdit, "edit_file"); //$NON-NLS-1$
+                } catch (MetadataOperationException e) {
+                    LOG.warn("edit_file: %s", e.getMessage()); //$NON-NLS-1$
+                    return ToolResult.failure("[" + e.getCode() + "] " + e.getMessage()); //$NON-NLS-1$ //$NON-NLS-2$
                 }
 
                 ToolResult result;
@@ -234,6 +276,19 @@ public class EditFileTool extends AbstractTool {
                     BmSyncHelper.flushAfterWrite(file);
                 }
 
+                // Antipattern #72 warning: a string literal assigned to a known
+                // reference attribute (Роли.Роль) silently becomes an empty reference.
+                if (result.isSuccess() && BslSilentTypeLinter.isBslPath(normalizedPath)) {
+                    List<String> lintWarnings = mode == EditMode.SEARCH_REPLACE_BLOCKS
+                            ? BslSilentTypeLinter.lintReplaceSegments(edits)
+                            : BslSilentTypeLinter.lint(mode == EditMode.FUZZY_REPLACE ? newText : content);
+                    String lintBlock = BslSilentTypeLinter.formatForResult(
+                            file.getFullPath().toString(), lintWarnings);
+                    if (lintBlock != null) {
+                        result = appendWarningBlock(result, lintBlock);
+                    }
+                }
+
                 LOG.debug("edit_file: завершено за %s, success=%b", //$NON-NLS-1$
                         LogSanitizer.formatDuration(System.currentTimeMillis() - startTime),
                         result.isSuccess());
@@ -244,6 +299,13 @@ public class EditFileTool extends AbstractTool {
                 return ToolResult.failure("Error editing file: " + e.getMessage()); //$NON-NLS-1$
             }
         });
+    }
+
+    /** Appends a warning block to a successful result, preserving type and structured data. */
+    private static ToolResult appendWarningBlock(ToolResult result, String block) {
+        String combined = result.getContent() + "\n\n" + block; //$NON-NLS-1$
+        return ToolResult.success(combined, result.getType(), result.getStructuredData())
+                .withSourceChange(result.getSourceChange());
     }
 
     /**
@@ -305,7 +367,8 @@ public class EditFileTool extends AbstractTool {
      * Finds a file in the workspace by path.
      */
     private IFile findWorkspaceFile(String path, ToolExecutionContext context) {
-        IWorkspaceRoot root = ResourcesPlugin.getWorkspace().getRoot();
+        IWorkspaceRoot root = workspaceRootOverride != null
+                ? workspaceRootOverride : ResourcesPlugin.getWorkspace().getRoot();
         LOG.debug("findWorkspaceFile: ищем файл по пути '%s'", path); //$NON-NLS-1$
         LOG.debug("findWorkspaceFile: workspace root = %s", root.getLocation()); //$NON-NLS-1$
 
@@ -373,7 +436,8 @@ public class EditFileTool extends AbstractTool {
             return null;
         }
 
-        IWorkspaceRoot root = ResourcesPlugin.getWorkspace().getRoot();
+        IWorkspaceRoot root = workspaceRootOverride != null
+                ? workspaceRootOverride : ResourcesPlugin.getWorkspace().getRoot();
         try {
             org.eclipse.core.runtime.IPath ipath = Path.fromOSString(path);
             if (ipath.segmentCount() == 1) {
@@ -388,7 +452,7 @@ public class EditFileTool extends AbstractTool {
     }
 
     private IProject resolveCurrentProject(ToolExecutionContext context) {
-        return ActiveProjectSupport.resolveActiveProject(context);
+        return projectOverride != null ? projectOverride : ActiveProjectSupport.resolveActiveProject(context);
     }
 
     private boolean isProjectRootCodeMd(IFile file) {
@@ -417,6 +481,7 @@ public class EditFileTool extends AbstractTool {
         return lower.endsWith(".form") //$NON-NLS-1$
                 || lower.endsWith(".form.xml") //$NON-NLS-1$
                 || lower.endsWith(".mxl") //$NON-NLS-1$
+                || lower.endsWith(".mxlx") //$NON-NLS-1$
                 || lower.endsWith("/main@datacompositionschema.xml") //$NON-NLS-1$
                 || lower.endsWith("/maindatacompositionschema.xml") //$NON-NLS-1$
                 || lower.contains("/ext/maindatacompositionschema."); //$NON-NLS-1$
@@ -445,15 +510,18 @@ public class EditFileTool extends AbstractTool {
         return ToolResult.success(
                 "Updated file: " + file.getFullPath().toString() + //$NON-NLS-1$
                 " (location: " + file.getLocation() + ")", //$NON-NLS-1$ //$NON-NLS-2$
-                ToolResult.ToolResultType.CONFIRMATION);
+                ToolResult.ToolResultType.CONFIRMATION)
+                .withSourceChange(AgentSourceChange.forFile(file, currentContent, normalizedContent));
     }
 
-    private ToolResult createContent(IFile file, String content) throws CoreException {
+    private ToolResult createContent(IFile file, String content, ToolExecutionContext context) throws CoreException {
         String normalizedContent = normalizeLineEndings(content, System.lineSeparator());
-        ByteArrayInputStream stream = new ByteArrayInputStream(
-                normalizedContent.getBytes(StandardCharsets.UTF_8));
-        file.create(stream, IResource.FORCE, new NullProgressMonitor());
-        file.refreshLocal(IResource.DEPTH_ZERO, new NullProgressMonitor());
+        byte[] bytes = normalizedContent.getBytes(StandardCharsets.UTF_8);
+        InitialFileCreationTracker creationTracker = context == null ? null : context.initialFileCreation();
+        if (creationTracker == null || !creationTracker.createFileIfPending(file, bytes)) {
+            file.create(new ByteArrayInputStream(bytes), IResource.FORCE, new NullProgressMonitor());
+            file.refreshLocal(IResource.DEPTH_ZERO, new NullProgressMonitor());
+        }
 
         LOG.info("edit_file: Code.md создан в %s (%d байт)", //$NON-NLS-1$
                 file.getFullPath(), normalizedContent.length());
@@ -461,7 +529,8 @@ public class EditFileTool extends AbstractTool {
         return ToolResult.success(
                 "Created file: " + file.getFullPath().toString() + //$NON-NLS-1$
                 " (location: " + file.getLocation() + ")", //$NON-NLS-1$ //$NON-NLS-2$
-                ToolResult.ToolResultType.CONFIRMATION);
+                ToolResult.ToolResultType.CONFIRMATION)
+                .withSourceChange(AgentSourceChange.forFile(file, null, normalizedContent));
     }
 
     /**
@@ -512,7 +581,8 @@ public class EditFileTool extends AbstractTool {
 
         return ToolResult.success(
                 applyResult.getSummary() + " в: " + file.getFullPath().toString(), //$NON-NLS-1$
-                ToolResult.ToolResultType.CONFIRMATION);
+                ToolResult.ToolResultType.CONFIRMATION)
+                .withSourceChange(AgentSourceChange.forFile(file, currentContent, normalizedContent));
     }
 
     /**
@@ -550,6 +620,17 @@ public class EditFileTool extends AbstractTool {
             return ToolResult.failure(EditResultGuard.wipeRejectionMessage(file.getFullPath().toString()));
         }
 
+        // Defense-in-depth: block a fuzzy (non-exact) replacement that glued BSL
+        // procedure/function boundaries (safe-subset port of upstream ReplacementShapeSafety).
+        if (matchResult.getStrategy() != MatchStrategy.EXACT) {
+            ReplacementShapeSafety.SafetyResult shapeSafety =
+                    ReplacementShapeSafety.evaluateResult(buildSafetyWindow(before, normalizedNewText, after));
+            if (!shapeSafety.isSafe()) {
+                LOG.warn("edit_file: небезопасный fuzzy-результат заблокирован: %s", shapeSafety.reason()); //$NON-NLS-1$
+                return ToolResult.failure(shapeSafety.reason());
+            }
+        }
+
         // Write with same charset
         Charset charset = getFileCharset(file);
         ByteArrayInputStream stream = new ByteArrayInputStream(
@@ -563,7 +644,8 @@ public class EditFileTool extends AbstractTool {
         return ToolResult.success(
                 "Заменено в строках " + location.getStartLine() + "-" + location.getEndLine() + //$NON-NLS-1$ //$NON-NLS-2$
                         strategyInfo + " в: " + file.getFullPath().toString(), //$NON-NLS-1$
-                ToolResult.ToolResultType.CONFIRMATION);
+                ToolResult.ToolResultType.CONFIRMATION)
+                .withSourceChange(AgentSourceChange.forFile(file, currentContent, newContent));
     }
 
     /**
@@ -597,13 +679,22 @@ public class EditFileTool extends AbstractTool {
         if (lfIndex > 0 && content.charAt(lfIndex - 1) == '\r') {
             return "\r\n"; //$NON-NLS-1$
         }
-        if (content.indexOf('\r') >= 0) {
-            return "\r"; //$NON-NLS-1$
-        }
+        // A later CRLF must not turn LF-first mixed text into CR-only text.
         if (lfIndex >= 0) {
             return "\n"; //$NON-NLS-1$
         }
+        if (content.indexOf('\r') >= 0) {
+            return "\r"; //$NON-NLS-1$
+        }
         return System.lineSeparator();
+    }
+
+    /** Narrows the shape-safety check to the edit boundary (~200 chars of context each side). */
+    private static String buildSafetyWindow(String before, String newText, String after) {
+        int ctx = 200;
+        String head = before.length() > ctx ? before.substring(before.length() - ctx) : before;
+        String tail = after.length() > ctx ? after.substring(0, ctx) : after;
+        return head + newText + tail;
     }
 
     private String normalizeLineEndings(String text, String lineSeparator) {
@@ -654,7 +745,8 @@ public class EditFileTool extends AbstractTool {
 
         return ToolResult.success(
                 "Replaced " + count + " occurrence(s) in: " + file.getFullPath().toString(), //$NON-NLS-1$ //$NON-NLS-2$
-                ToolResult.ToolResultType.CONFIRMATION);
+                ToolResult.ToolResultType.CONFIRMATION)
+                .withSourceChange(AgentSourceChange.forFile(file, currentContent, newContent));
     }
 
     /**

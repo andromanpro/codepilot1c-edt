@@ -1,6 +1,7 @@
 package com.codepilot1c.core.edt.platformdoc;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Collections;
@@ -13,6 +14,8 @@ import java.util.Set;
 import java.util.function.Function;
 
 import org.eclipse.core.resources.IProject;
+import org.eclipse.emf.common.util.URI;
+import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.emf.ecore.resource.ResourceSet;
@@ -26,6 +29,7 @@ import com._1c.g5.v8.dt.core.platform.IBmModelManager;
 import com._1c.g5.v8.dt.platform.IEObjectProvider;
 import com._1c.g5.v8.dt.platform.version.Version;
 import com._1c.g5.v8.dt.mcore.ContextDef;
+import com._1c.g5.v8.dt.mcore.Environmental;
 import com._1c.g5.v8.dt.mcore.Help;
 import com._1c.g5.v8.dt.mcore.HelpPage;
 import com._1c.g5.v8.dt.mcore.McorePackage;
@@ -64,6 +68,9 @@ public class EdtPlatformDocumentationService {
         request.validate();
         IProject project = requireProject(request.projectName());
         try {
+            if (request.globalName() != null) {
+                return collectGlobalDocumentation(project, request);
+            }
             List<Type> allTypes = collectAllTypes(project);
             return doCollect(allTypes, request);
         } catch (PlatformDocumentationException e) {
@@ -73,6 +80,69 @@ public class EdtPlatformDocumentationService {
                     PlatformDocumentationErrorCode.EDT_TRANSACTION_FAILED,
                     "Failed to read platform documentation: " + e.getMessage(), true, e); //$NON-NLS-1$
         }
+    }
+
+    private PlatformDocumentationResult collectGlobalDocumentation(IProject project,
+            PlatformDocumentationRequest request) {
+        var v8Project = gateway.getV8ProjectManager().getProject(project);
+        Version version = v8Project == null ? null : v8Project.getVersion();
+        if (version == null || Version.EMPTY_VERSION.equals(version)) {
+            throw new PlatformDocumentationException(
+                    PlatformDocumentationErrorCode.PROJECT_PLATFORM_VERSION_UNAVAILABLE,
+                    "Select a platform version for project " + request.projectName(), true); //$NON-NLS-1$
+        }
+        ResourceSet resourceSet = resolveResourceSet(project);
+        String name = request.globalName().trim();
+        boolean includeMethods = request.memberFilter() != PlatformMemberFilter.PROPERTIES;
+        boolean includeProperties = request.memberFilter() != PlatformMemberFilter.METHODS;
+        List<Method> methods = includeMethods
+                ? exactGlobalMembers(version, resourceSet, name, McorePackage.Literals.METHOD,
+                        Method.class, Method::getName, Method::getNameRu)
+                : List.of();
+        List<Property> properties = includeProperties
+                ? exactGlobalMembers(version, resourceSet, name, McorePackage.Literals.PROPERTY,
+                        Property.class, Property::getName, Property::getNameRu)
+                : List.of();
+        if (methods.isEmpty() && properties.isEmpty()) {
+            throw new PlatformDocumentationException(PlatformDocumentationErrorCode.GLOBAL_SYMBOL_NOT_FOUND,
+                    "Global symbol not found: " + name + " (EDT platform " + version + ")", true); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+        }
+        String language = request.normalizedLanguage();
+        boolean useRussian = RU_LANGUAGE.equals(language);
+        Page<Method> methodPage = page(methods, request.offset(), request.limit());
+        Page<Property> propertyPage = page(properties, request.offset(), request.limit());
+        return new PlatformDocumentationResult(request.projectName(), null, null, null, null,
+                language, request.memberFilter(), request.limit(), request.offset(),
+                methods.size(), properties.size(), methodPage.hasMore, propertyPage.hasMore, List.of(),
+                mapMethods(methodPage.items, language, useRussian), mapProperties(propertyPage.items, language, useRussian),
+                name, version.toString(), "edt_platform_index"); //$NON-NLS-1$
+    }
+
+    private <T extends EObject> List<T> exactGlobalMembers(Version version, ResourceSet resourceSet, String name,
+            EClass memberKind, Class<T> type, Function<T, String> englishName, Function<T, String> russianName) {
+        IEObjectProvider provider = IEObjectProvider.Registry.INSTANCE.get(memberKind, version);
+        if (provider == null) {
+            throw new PlatformDocumentationException(PlatformDocumentationErrorCode.EDT_SERVICE_UNAVAILABLE,
+                    "EDT global " + memberKind.getName() + " index is unavailable for " + version, true); //$NON-NLS-1$ //$NON-NLS-2$
+        }
+        Iterable<IEObjectDescription> descriptions = provider.getEObjectDescriptions(
+                description -> name.equalsIgnoreCase(description.getName().getLastSegment()));
+        Set<URI> seen = new LinkedHashSet<>();
+        List<T> result = new ArrayList<>();
+        String normalized = normalize(name);
+        for (IEObjectDescription description : descriptions) {
+            if (seen.add(description.getEObjectURI())) {
+                EObject resolved = resolveEObject(description.getEObjectOrProxy(), resourceSet);
+                if (type.isInstance(resolved) && !resolved.eIsProxy()) {
+                    T member = type.cast(resolved);
+                    if (normalize(englishName.apply(member)).equals(normalized)
+                            || normalize(russianName.apply(member)).equals(normalized)) {
+                        result.add(member);
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     private List<Type> collectAllTypes(IProject project) {
@@ -123,7 +193,10 @@ public class EdtPlatformDocumentationService {
                     false,
                     candidates,
                     List.of(),
-                    List.of());
+                    List.of(),
+                    null,
+                    null,
+                    null);
         }
 
         if (resolvedType == null) {
@@ -179,7 +252,10 @@ public class EdtPlatformDocumentationService {
                 hasMoreProperties,
                 candidates,
                 methods,
-                properties);
+                properties,
+                null,
+                null,
+                null);
     }
 
     private TypeLookup resolveTypeLookup(List<Type> types, String query, String contains, boolean useRussian) {
@@ -494,7 +570,8 @@ public class EdtPlatformDocumentationService {
                     method.isRetVal(),
                     mapTypeNames(method.getRetValType(), useRussian),
                     paramSets,
-                    extractHelp(method, language)));
+                    extractHelp(method, language),
+                    environmentNames(method)));
         }
         return result;
     }
@@ -511,9 +588,17 @@ public class EdtPlatformDocumentationService {
                     property.isReadable(),
                     property.isWritable(),
                     mapTypeNames(property.getTypes(), useRussian),
-                    extractHelp(property, language)));
+                    extractHelp(property, language),
+                    environmentNames(property)));
         }
         return result;
+    }
+
+    private List<String> environmentNames(Environmental member) {
+        var environments = member.environments();
+        return environments == null ? List.of() : Arrays.stream(environments.toArray())
+                .map(Enum::name)
+                .toList();
     }
 
     private List<String> mapTypeNames(Collection<TypeItem> typeItems, boolean useRussian) {

@@ -10,6 +10,7 @@ package com.codepilot1c.core.mcp.host;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -229,7 +230,14 @@ public class McpHostStructuredResultWireTest {
                 McpHostConfig.MutationPolicy.DENY, "") //$NON-NLS-1$
                 .route(call("policy_denied"), session())); //$NON-NLS-1$
 
-        assertTrue(contentText(unknown).contains("Unknown tool: unknown"));
+        register(new ResultTool("profile_denied", structuredResult)); //$NON-NLS-1$
+        JsonObject profileDenied = wireResult(router(Set.of("profile_denied"), //$NON-NLS-1$
+                McpHostConfig.MutationPolicy.ALLOW, "missing-test-profile") //$NON-NLS-1$ //$NON-NLS-2$
+                .route(call("profile_denied"), session())); //$NON-NLS-1$
+
+        // Upstream's profileless MCP constructor intentionally ignores legacy profile IDs.
+        assertFalse(profileDenied.get("isError").getAsBoolean());
+        assertTrue(profileDenied.has("structuredContent"));
         for (JsonObject result : List.of(notExposed, unknown, denied)) {
             assertResultKeys(result, "isError", "content"); //$NON-NLS-1$ //$NON-NLS-2$
             assertTrue(result.get("isError").getAsBoolean()); //$NON-NLS-1$
@@ -259,7 +267,7 @@ public class McpHostStructuredResultWireTest {
 
         JsonObject response = wire(router(Set.of("listed"), //$NON-NLS-1$
                 McpHostConfig.MutationPolicy.ALLOW, "") //$NON-NLS-1$
-                .route(request("tools/list", Map.of()), session())); //$NON-NLS-1$
+                .route(request("tools/list", Map.of("profile","legacy")), session())); //$NON-NLS-1$
 
         JsonObject tool = response.getAsJsonObject("result") //$NON-NLS-1$
                 .getAsJsonArray("tools").get(0).getAsJsonObject(); //$NON-NLS-1$
@@ -268,11 +276,11 @@ public class McpHostStructuredResultWireTest {
     }
 
     @Test
-    public void wireSerializerMatchesProductionDefaultGson() throws Exception {
-        String source = Files.readString(locateHostTransportSource());
-
-        assertTrue(source.contains("private final Gson gson = new Gson();")); //$NON-NLS-1$
-        assertFalse(source.contains("serializeNulls")); //$NON-NLS-1$
+    public void wireSerializerKeepsNullAndEscapeCompatibility() throws Exception {
+        var transport=new com.codepilot1c.core.mcp.host.transport.McpHostHttpTransport("127.0.0.1",0,new com.codepilot1c.core.mcp.host.transport.McpHostOAuthService("127.0.0.1",0,"serializer-test-token"),null,McpHostConfig.AuthMode.BEARER_ONLY);
+        var field=transport.getClass().getDeclaredField("gson");field.setAccessible(true);var wire=(com.google.gson.Gson)field.get(transport);
+        Map<String,Object> value=new java.util.LinkedHashMap<>();value.put("text","<x>");value.put("omitted",null);value.put("number",new java.math.BigDecimal("1.25"));
+        assertEquals(new com.google.gson.Gson().toJson(value),wire.toJson(value));
     }
 
     @Test
@@ -297,6 +305,43 @@ public class McpHostStructuredResultWireTest {
 
         assertEquals(results.get(0), results.get(1));
         assertEquals(results.get(0), results.get(2));
+    }
+
+    @Test public void sensitiveMcpRequestsAndResponsesNeverWriteFieldValuesToTrace() throws Exception {
+        String oldRoot=System.getProperty(com.codepilot1c.core.evaluation.trace.ArtifactLayout.PROP_TRACE_DIR),oldEnabled=System.getProperty(com.codepilot1c.core.evaluation.trace.AgentTraceSession.PROP_TRACE_ENABLED);Path root=Files.createTempDirectory("bridge-sensitive-mcp-");
+        try {
+            System.setProperty(com.codepilot1c.core.evaluation.trace.ArtifactLayout.PROP_TRACE_DIR,root.toString());System.setProperty(com.codepilot1c.core.evaluation.trace.AgentTraceSession.PROP_TRACE_ENABLED,"true");
+            for (boolean failure : List.of(false, true)) {
+                for (String name : List.of("sensitive_form_" + failure, "agent_worker")) {
+                    for (boolean compact : List.of(false, true)) {
+                        String marker = "runtime-field-marker-" + name + "-" + failure + "-" + compact;
+                        Set<String> tags = "agent_worker".equals(name)
+                                ? new com.codepilot1c.core.tools.AgentWorkerTool().getTags()
+                                : Set.of("sensitive");
+                        register(new ResultTool(name, failure ? ToolResult.failure(marker) : ToolResult.success(marker), tags));
+                        McpHostSession session = session();
+                        var trace = com.codepilot1c.core.evaluation.trace.AgentTraceSession.startMcpSession(
+                                "sensitive-test-" + name + "-" + failure + "-" + compact, "test", "local", "/mcp");
+                        session.setTraceSession(trace);
+                        Map<String, Object> arguments = Map.of("element", "Password", "value", marker);
+                        McpMessage call = compact
+                                ? compactCall("edt.edit", name, arguments)
+                                : request("tools/call", Map.of("name", name, "arguments", arguments));
+                        McpMessage response = router(Set.of(name), McpHostConfig.MutationPolicy.ALLOW, "")
+                                .route(call, session);
+                        assertEquals(failure, wireResult(response).get("isError").getAsBoolean());
+                        assertTrue(new Gson().toJson(response.getResult()).contains(marker));
+                        String events = Files.readString(trace.getLayout().getMcpFile());
+                        assertFalse(events, events.contains(marker));
+                        assertTrue(events.contains("content_omitted"));
+                    }
+                }
+            }
+        } finally {
+            if(oldRoot==null)System.clearProperty(com.codepilot1c.core.evaluation.trace.ArtifactLayout.PROP_TRACE_DIR);else System.setProperty(com.codepilot1c.core.evaluation.trace.ArtifactLayout.PROP_TRACE_DIR,oldRoot);
+            if(oldEnabled==null)System.clearProperty(com.codepilot1c.core.evaluation.trace.AgentTraceSession.PROP_TRACE_ENABLED);else System.setProperty(com.codepilot1c.core.evaluation.trace.AgentTraceSession.PROP_TRACE_ENABLED,oldEnabled);
+            try(var paths=Files.walk(root)){for(Path file:paths.sorted(java.util.Comparator.reverseOrder()).toList())Files.delete(file);}
+        }
     }
 
     private JsonObject invoke(String toolName, ToolResult result) {
@@ -340,6 +385,11 @@ public class McpHostStructuredResultWireTest {
     private static McpMessage call(String toolName) {
         return request("tools/call", new LinkedHashMap<>(Map.of( //$NON-NLS-1$
                 "name", toolName, "arguments", Map.of()))); //$NON-NLS-1$ //$NON-NLS-2$
+    }
+
+    private static McpMessage compactCall(String entry, String operation, Map<String, Object> arguments) {
+        return request("tools/call", Map.of("name", entry,
+                "arguments", Map.of("op", operation, "args", arguments)));
     }
 
     private static McpMessage request(String method, Object params) {
@@ -527,13 +577,22 @@ public class McpHostStructuredResultWireTest {
     }
 
     private static final class ResultTool implements ITool {
+        @Override public Set<String> getTags(){return tags;}
 
         private final String name;
         private final ToolResult result;
+        private final Set<String> tags;
+        private int calls;
+        private Map<String, Object> arguments;
 
         private ResultTool(String name, ToolResult result) {
+            this(name, result, name.startsWith("sensitive_form_") ? Set.of("sensitive") : Set.of());
+        }
+
+        private ResultTool(String name, ToolResult result, Set<String> tags) {
             this.name = name;
             this.result = result;
+            this.tags = tags;
         }
 
         @Override
@@ -553,7 +612,164 @@ public class McpHostStructuredResultWireTest {
 
         @Override
         public CompletableFuture<ToolResult> execute(Map<String, Object> parameters) {
+            calls++;
+            arguments = parameters;
             return CompletableFuture.completedFuture(result);
+        }
+    }
+
+    @Test public void compactCallUsesOriginalPolicyAndStructuredResult(){
+        register(new ResultTool("compact_fixture",ToolResult.success("ok",simpleStructured())));
+        var allowed=router(Set.of("compact_fixture"),McpHostConfig.MutationPolicy.ALLOW,"");
+        var message=request("tools/call",Map.of("name","edt.edit","arguments",Map.of("op","compact_fixture","args",Map.of())));
+        var result=wireResult(allowed.route(message,session()));assertFalse(result.get("isError").getAsBoolean());assertTrue(result.has("structuredContent"));
+        var denied=router(Set.of(),McpHostConfig.MutationPolicy.ALLOW,"");assertTrue(wireResult(denied.route(message,session())).get("isError").getAsBoolean());
+        var ask=router(Set.of("compact_fixture"),McpHostConfig.MutationPolicy.ASK,"");assertTrue(wireResult(ask.route(message,session())).get("isError").getAsBoolean());
+    }
+    @Test
+    public void compactCallsMeasureTheResolvedOperationAndRetainTheEntry() {
+        String operation = "compact_metric_fixture";
+        register(new ResultTool(operation, ToolResult.success("ok", simpleStructured())));
+        var router = router(Set.of(operation), McpHostConfig.MutationPolicy.ALLOW, "");
+        var result = wireResult(router.route(compactCall("edt.edit", operation, Map.of()), session()));
+        assertFalse(result.get("isError").getAsBoolean());
+
+        var snapshot = new com.google.gson.Gson().toJsonTree(
+                com.codepilot1c.core.edt.development.AgentMetrics.snapshot()).getAsJsonObject();
+        for (var item : snapshot.getAsJsonArray("tools")) {
+            var row = item.getAsJsonObject();
+            if (operation.equals(row.get("tool").getAsString())) {
+                assertEquals(1L, row.get("calls").getAsLong());
+                assertEquals("edt.edit", row.getAsJsonArray("mcp_entries").get(0).getAsString());
+                return;
+            }
+        }
+        fail("Resolved compact call is absent from tool metrics");
+    }
+
+    @Test public void compactDiscoveryDoesNotReplaceLegacyCallableNames(){
+        register(new ResultTool("compact_legacy",ToolResult.success("ok",simpleStructured())));
+        var r=router(Set.of("compact_legacy"),McpHostConfig.MutationPolicy.ALLOW,"");
+        var tools=wire(r.route(request("tools/list",Map.of()),session())).getAsJsonObject("result").getAsJsonArray("tools");
+        assertTrue(tools.size()<=10);assertTrue(tools.get(0).getAsJsonObject().get("name").getAsString().startsWith("edt."));
+        assertFalse(wireResult(r.route(call("compact_legacy"),session())).get("isError").getAsBoolean());
+    }
+
+    @Test
+    public void compactAndCanonicalCallsShareAuthorizationAndArguments() {
+        ResultTool tool = register(new ResultTool("compact_policy_fixture", ToolResult.success("ok", simpleStructured())));
+        Map<String, Object> arguments = Map.of("validation_token", "fixture-token", "value", "original-value");
+        McpMessage direct = request("tools/call", Map.of("name", tool.getName(), "arguments", arguments));
+        McpMessage compact = compactCall("edt.edit", tool.getName(), arguments);
+        McpHostRequestRouter allowed = router(Set.of(tool.getName()), McpHostConfig.MutationPolicy.ALLOW, "");
+        for (McpMessage call : List.of(direct, compact)) {
+            JsonObject result = wireResult(allowed.route(call, session()));
+            assertFalse(result.get("isError").getAsBoolean());
+            assertTrue(result.has("structuredContent"));
+            assertEquals(arguments, tool.arguments);
+        }
+        assertEquals(2, tool.calls);
+
+        for (McpHostConfig.MutationPolicy policy : List.of(
+                McpHostConfig.MutationPolicy.ASK, McpHostConfig.MutationPolicy.DENY)) {
+            McpHostRequestRouter denied = router(Set.of(tool.getName()), policy, "");
+            for (McpMessage call : List.of(direct, compact)) {
+                assertTrue(wireResult(denied.route(call, session())).get("isError").getAsBoolean());
+            }
+        }
+        McpHostRequestRouter hidden = router(Set.of(), McpHostConfig.MutationPolicy.ALLOW, "");
+        for (McpMessage call : List.of(direct, compact)) {
+            assertTrue(wireResult(hidden.route(call, session())).get("isError").getAsBoolean());
+        }
+        assertEquals(2, tool.calls);
+    }
+
+    @Test
+    public void compactFacadeDenyPreservesCanonicalCallAndFacadeAllowCannotExposeOperation() {
+        ResultTool tool = register(new ResultTool("facade_policy_fixture", ToolResult.success("ok")));
+        McpHostConfig config = McpHostConfig.defaults();
+        config.setMutationPolicy(McpHostConfig.MutationPolicy.ALLOW);
+        config.setExposedToolsFilter(tool.getName() + ",-edt.edit");
+        McpHostRequestRouter router = new McpHostRequestRouter(new DefaultMcpToolExposurePolicy(config),
+                List.of(), prompts(), McpHostConfig.MutationPolicy.ALLOW);
+        assertFalse(wireResult(router.route(call(tool.getName()), session())).get("isError").getAsBoolean());
+        assertTrue(wireResult(router.route(compactCall("edt.edit", tool.getName(), Map.of()), session()))
+                .get("isError").getAsBoolean());
+        assertEquals(1, tool.calls);
+
+        config.setExposedToolsFilter("edt.edit");
+        McpHostRequestRouter facadeOnly = new McpHostRequestRouter(new DefaultMcpToolExposurePolicy(config),
+                List.of(), prompts(), McpHostConfig.MutationPolicy.ALLOW);
+        assertTrue(wireResult(facadeOnly.route(compactCall("edt.edit", tool.getName(), Map.of()), session()))
+                .get("isError").getAsBoolean());
+        assertEquals(1, tool.calls);
+    }
+
+    @Test
+    public void unknownDynamicCapabilityNeverBecomesReadOnlyThroughCompactDiscovery() {
+        ResultTool tool = register(new ResultTool("unclassified_dynamic", ToolResult.success("ok")));
+        McpHostRequestRouter router = router(Set.of(tool.getName()), McpHostConfig.MutationPolicy.ALLOW, "");
+        var definitions = wire(router.route(request("tools/list", Map.of()), session()))
+                .getAsJsonObject("result").getAsJsonArray("tools");
+        for (JsonElement definition : definitions) {
+            JsonObject entry = definition.getAsJsonObject();
+            assertFalse("edt.inspect".equals(entry.get("name").getAsString()));
+            if ("edt.edit".equals(entry.get("name").getAsString())) {
+                assertFalse(entry.getAsJsonObject("annotations").get("readOnlyHint").getAsBoolean());
+            }
+        }
+        assertTrue(wireResult(router.route(compactCall("edt.inspect", tool.getName(), Map.of()), session()))
+                .get("isError").getAsBoolean());
+        assertFalse(wireResult(router.route(compactCall("edt.edit", tool.getName(), Map.of()), session()))
+                .get("isError").getAsBoolean());
+        assertEquals(1, tool.calls);
+    }
+
+    @Test
+    public void trustedDynamicReadOnlyCapabilityRetainsInspectionEntry() {
+        ResultTool tool = new ResultTool("trusted_dynamic", ToolResult.success("ok"));
+        registry.registerDynamicTool(tool, com.codepilot1c.core.agent.profiles.DynamicToolCapability.READ_ONLY);
+        McpHostRequestRouter router = router(Set.of(tool.getName()), McpHostConfig.MutationPolicy.ALLOW, "");
+        var definitions = wire(router.route(request("tools/list", Map.of()), session()))
+                .getAsJsonObject("result").getAsJsonArray("tools");
+        JsonObject inspect = definitions.get(0).getAsJsonObject();
+        assertEquals("edt.inspect", inspect.get("name").getAsString());
+        assertTrue(inspect.getAsJsonObject("annotations").get("readOnlyHint").getAsBoolean());
+        assertFalse(wireResult(router.route(compactCall("edt.inspect", tool.getName(), Map.of()), session()))
+                .get("isError").getAsBoolean());
+        assertEquals(1, tool.calls);
+    }
+
+    @Test
+    public void mixedWorkerControlStaysOutsideReadOnlyInspectionAndLocalToolsRemainPrivate() {
+        var worker = new com.codepilot1c.core.tools.AgentWorkerTool();
+        registry.register(worker);
+        McpHostRequestRouter router = router(Set.of(worker.getName()), McpHostConfig.MutationPolicy.ALLOW, "");
+        JsonObject contract = wireResult(router.route(request("tools/call", Map.of("name", "edt.help",
+                "arguments", Map.of("args", Map.of("action", "contract", "op", worker.getName())))), session()));
+        assertFalse(contract.get("isError").getAsBoolean());
+        JsonObject definition = JsonParser.parseString(contentText(contract)).getAsJsonObject();
+        assertEquals("edt.edit", definition.get("entry").getAsString());
+        assertFalse(definition.getAsJsonObject("contract").has("annotations"));
+        assertTrue(registry.getTool("ask_architect") == null);
+        assertTrue(wireResult(router.route(request("tools/call", Map.of("name", "edt.help",
+                "arguments", Map.of("args", Map.of("action", "contract", "op", "ask_architect")))), session()))
+                .get("isError").getAsBoolean());
+
+        String previous = System.getProperty("codepilot.worker.enabled");
+        System.setProperty("codepilot.worker.enabled", "false");
+        try {
+            Map<String, Object> arguments = Map.of("action", "list");
+            for (McpMessage call : List.of(
+                    request("tools/call", Map.of("name", worker.getName(), "arguments", arguments)),
+                    compactCall("edt.edit", worker.getName(), arguments))) {
+                JsonObject result = wireResult(router.route(call, session()));
+                assertTrue(result.get("isError").getAsBoolean());
+                assertTrue(contentText(result).contains("worker_disabled"));
+            }
+        } finally {
+            if (previous == null) System.clearProperty("codepilot.worker.enabled");
+            else System.setProperty("codepilot.worker.enabled", previous);
         }
     }
 }

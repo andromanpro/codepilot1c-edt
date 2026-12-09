@@ -11,8 +11,19 @@ public class MarkdownRenderer {
         StringBuilder sb = new StringBuilder();
         sb.append("# References: ").append(result.getObjectFqn()).append("\n\n"); //$NON-NLS-1$ //$NON-NLS-2$
         sb.append("Engine: `").append(result.getEngine()).append("`\n\n"); //$NON-NLS-1$ //$NON-NLS-2$
+        sb.append("Scope: EDT model references and produced types; BSL via Xtext.\n"); //$NON-NLS-1$
+        if (!result.isMetadataIndexAvailable()) {
+            sb.append("Metadata reference index unavailable for part of this search.\n"); //$NON-NLS-1$
+        }
+        if (result.isTruncated()) {
+            sb.append("Result truncated: more distinct references exist. Raise the limit to continue.\n"); //$NON-NLS-1$
+        } else if (!result.isBslSearchCompleted()) {
+            sb.append("BSL reference index unavailable in this session.\n"); //$NON-NLS-1$
+        }
+        sb.append('\n');
         if (result.getReferences().isEmpty()) {
-            sb.append("No references found.\n"); //$NON-NLS-1$
+            sb.append(result.isMetadataIndexAvailable() && result.isBslSearchCompleted()
+                    ? "No references found.\n" : "No references in the available indexes.\n"); //$NON-NLS-1$ //$NON-NLS-2$
             return sb.toString();
         }
 

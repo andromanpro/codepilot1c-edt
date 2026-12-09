@@ -13,6 +13,9 @@ public class StructuredEdtArtifactGuardTest {
                 "Configuration/src/Reports/ОстаткиТоваров/Ext/MainDataCompositionSchema.xml")); //$NON-NLS-1$
         assertTrue(WriteTool.isStructuredEdtArtifactPath(
                 "Configuration/src/Reports/ОстаткиТоваров/Templates/MainDataCompositionSchema/MainDataCompositionSchema.mxl")); //$NON-NLS-1$
+        String spreadsheet = "ExternalReport/src/ExternalReports/Report/Templates/Sheet/Template.mxlx"; //$NON-NLS-1$
+        assertTrue(WriteTool.isStructuredEdtArtifactPath(spreadsheet));
+        assertTrue(EditFileTool.isStructuredEdtArtifactPath(spreadsheet));
         assertTrue(EditFileTool.isStructuredEdtArtifactPath(
                 "Configuration/src/Documents/ПродажаТоваров/Forms/ФормаДокумента/Form.form")); //$NON-NLS-1$
     }

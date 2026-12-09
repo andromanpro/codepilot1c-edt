@@ -45,6 +45,24 @@ public class GsdAsyncStateLoaderTest {
     }
 
     @Test
+    public void unsupportedPlatformReturnsTypedFailureBeforeLoader() {
+        ManualExecutor executor = new ManualExecutor();
+        AtomicInteger loaderInvocations = new AtomicInteger();
+        GsdAsyncStateLoader loader = new GsdAsyncStateLoader(executor, root -> {
+            loaderInvocations.incrementAndGet();
+            return null;
+        }, () -> GsdFeatureGate.Availability.UNSUPPORTED_PLATFORM);
+        GsdRefreshCoordinator coordinator = new GsdRefreshCoordinator();
+        Path root = Path.of("/project/unsupported");
+        coordinator.setProjectRoot(root);
+        CompletableFuture<Result> future = loader.load(root, coordinator, coordinator.beginRefresh());
+        executor.runNext();
+        assertEquals(0, loaderInvocations.get());
+        assertTrue(future.join().error()
+                instanceof com.codepilot1c.core.filesystem.SecureDirectoryCapabilityException);
+    }
+
+    @Test
     public void disabledAfterEnqueueDoesNotInvokeLoader() {
         ManualExecutor executor = new ManualExecutor();
         AtomicInteger loaderInvocations = new AtomicInteger();

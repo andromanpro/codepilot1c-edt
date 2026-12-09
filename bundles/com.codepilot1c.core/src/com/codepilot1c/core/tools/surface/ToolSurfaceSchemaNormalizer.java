@@ -166,6 +166,10 @@ final class ToolSurfaceSchemaNormalizer {
                         "allow_metadata_descriptor_edit": {
                           "type": "boolean",
                           "description": "Emergency override for direct .mdo edits when BM APIs cannot be used."
+                        },
+                        "allow_supported_object_edit": {
+                          "type": "boolean",
+                          "description": "Explicit user approval to edit a vendor-supported object with a support lock. Defaults to false."
                         }
                       },
                       "required": ["path"],
@@ -191,32 +195,13 @@ final class ToolSurfaceSchemaNormalizer {
                         "allow_empty": {
                           "type": "boolean",
                           "description": "Must be true to write empty content over an existing non-empty file."
+                        },
+                        "allow_supported_object_edit": {
+                          "type": "boolean",
+                          "description": "Explicit user approval to edit a vendor-supported object with a support lock. Defaults to false."
                         }
                       },
                       "required": ["path", "content", "overwrite"],
-                      "additionalProperties": false
-                    }
-                    """; //$NON-NLS-1$
-            case "edt_validate_request" -> """
-                    {
-                      "type": "object",
-                      "properties": {
-                        "project": {
-                          "type": "string",
-                          "description": "EDT project name."
-                        },
-                        "operation": {
-                          "type": "string",
-                          "enum": ["create_metadata", "create_form", "apply_form_recipe", "external_manage", "external_create_report", "external_create_processing", "extension_manage", "extension_create_project", "extension_adopt_object", "extension_set_property_state", "dcs_manage", "dcs_create_main_schema", "dcs_upsert_query_dataset", "dcs_upsert_parameter", "dcs_upsert_calculated_field", "add_metadata_child", "ensure_module_artifact", "update_metadata", "delete_metadata", "mutate_form_model", "mutate_role_rights", "render_template"],
-                          "description": "Target mutating tool that will consume the issued validation_token."
-                        },
-                        "payload": {
-                          "type": "object",
-                          "description": "Exact arguments for the target operation, excluding validation_token.",
-                          "additionalProperties": true
-                        }
-                      },
-                      "required": ["project", "operation", "payload"],
                       "additionalProperties": false
                     }
                     """; //$NON-NLS-1$
@@ -234,8 +219,8 @@ final class ToolSurfaceSchemaNormalizer {
                         },
                         "module_kind": {
                           "type": "string",
-                          "enum": ["auto", "object", "objectmodule", "object_module", "manager", "managermodule", "manager_module", "module", "form", "formmodule", "form_module"],
-                          "description": "Requested module artifact kind; aliases are accepted case-insensitively."
+                          "enum": ["auto", "object", "objectmodule", "object_module", "manager", "managermodule", "manager_module", "module", "form", "formmodule", "form_module", "recordset", "record_set", "recordsetmodule", "record_set_module"],
+                          "description": "Requested module kind. For an external report or processor root use object or auto to select ObjectModule.bsl. For a form module, use the form FQN. For a register, auto selects RecordSetModule.bsl. Aliases are accepted case-insensitively."
                         },
                         "create_if_missing": {
                           "type": "boolean",
@@ -256,11 +241,36 @@ final class ToolSurfaceSchemaNormalizer {
                     """; //$NON-NLS-1$
             default -> null;
         };
-        return override != null ? override : harden(rawSchema);
+        return override != null ? applyProviderHints(rawSchema, override) : harden(rawSchema);
     }
 
     static String normalizeDynamic(String rawSchema) {
         return harden(rawSchema);
+    }
+
+    private static String applyProviderHints(String rawSchema, String override) {
+        try {
+            JsonObject runtime = JsonParser.parseString(rawSchema).getAsJsonObject();
+            JsonObject provider = JsonParser.parseString(override).getAsJsonObject();
+            JsonObject properties = runtime.getAsJsonObject("properties");
+            JsonObject hints = provider.getAsJsonObject("properties");
+            for (var entry : properties.entrySet()) {
+                JsonElement hint = hints.get(entry.getKey());
+                if (hint == null || !hint.isJsonObject() || !entry.getValue().isJsonObject()) {
+                    continue;
+                }
+                JsonObject property = entry.getValue().getAsJsonObject();
+                for (var attribute : hint.getAsJsonObject().entrySet()) {
+                    if ("description".equals(attribute.getKey()) || !property.has(attribute.getKey())) {
+                        property.add(attribute.getKey(), attribute.getValue());
+                    }
+                }
+            }
+            hardenElement(runtime);
+            return GSON.toJson(runtime);
+        } catch (RuntimeException e) {
+            return override;
+        }
     }
 
     private static String harden(String rawSchema) {

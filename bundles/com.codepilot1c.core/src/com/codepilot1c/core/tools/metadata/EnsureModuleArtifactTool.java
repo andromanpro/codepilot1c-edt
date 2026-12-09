@@ -40,7 +40,7 @@ public class EnsureModuleArtifactTool extends AbstractTool {
                 },
                 "module_kind": {
                   "type": "string",
-                  "description": "Какой модуль материализовать: auto|object|manager|module"
+                  "description": "Вид модуля: auto|object|manager|module|command|record_set. Для корня внешней обработки или отчёта используйте object или auto. Для модуля формы укажите FQN формы. Для регистра auto выбирает модуль набора записей."
                 },
                 "create_if_missing": {
                   "type": "boolean",

@@ -21,6 +21,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import org.eclipse.core.resources.IFile;
@@ -34,6 +35,7 @@ import org.eclipse.core.runtime.IPath;
 import com.codepilot1c.core.logging.LogSanitizer;
 import com.codepilot1c.core.logging.VibeLogger;
 import com.codepilot1c.core.tools.util.ToolResultTruncator;
+import com.codepilot1c.core.edt.editor.EdtEditorService;
 
 /**
  * Tool for reading file contents.
@@ -62,7 +64,8 @@ public class ReadFileTool extends AbstractTool {
                     "end_line": {
                         "type": "integer",
                         "description": "Optional 1-based end line. Prefer ranges instead of reading very large files whole."
-                    }
+                    },
+                    "source": {"type": "string", "enum": ["saved", "current"], "description": "saved reads the stored file. current reads a loaded editor buffer including unsaved text, with explicit source/dirty/revision metadata, falling back to saved if no text editor is loaded. Default saved."}
                 },
                 "required": ["path"]
             }
@@ -114,12 +117,14 @@ public class ReadFileTool extends AbstractTool {
 
             Integer startLine = params.has("start_line") ? params.optInt("start_line", 0) : null; //$NON-NLS-1$ //$NON-NLS-2$
             Integer endLine = params.has("end_line") ? params.optInt("end_line", 0) : null; //$NON-NLS-1$ //$NON-NLS-2$
+            String source = params.optString("source", "saved");
+            if (!List.of("saved", "current").contains(source)) return ToolResult.failure("source must be saved or current");
 
             LOG.debug("read_file: path=%s, startLine=%s, endLine=%s", //$NON-NLS-1$
                     LogSanitizer.truncatePath(pathStr), startLine, endLine);
 
             try {
-                String content = readFile(pathStr, startLine, endLine, context);
+                String content = readFile(pathStr, startLine, endLine, context, source);
                 String capped = ToolResultTruncator.truncateText(content, MAX_OUTPUT_CHARS);
                 long duration = System.currentTimeMillis() - startTime;
                 LOG.debug("read_file: успешно прочитан %s за %s (%d символов)", //$NON-NLS-1$
@@ -133,7 +138,7 @@ public class ReadFileTool extends AbstractTool {
     }
 
     private String readFile(String pathStr, Integer startLine, Integer endLine,
-            ToolExecutionContext context) throws IOException {
+            ToolExecutionContext context, String source) throws IOException {
         // Normalize path separators for cross-platform compatibility
         String normalizedPath = normalizePath(pathStr);
 
@@ -144,7 +149,19 @@ public class ReadFileTool extends AbstractTool {
         }
 
         // Read file with proper encoding
-        List<String> lines = readFileLines(file);
+        Map<String,Object> snapshot = null;
+        if ("current".equals(source)) {
+            try {
+                @SuppressWarnings("unchecked") Map<String,Object> snapshots = (Map<String,Object>) EdtEditorService.getInstance()
+                        .readSources(file.getProject().getName(), file.getFullPath().toString()).get("sources");
+                @SuppressWarnings("unchecked") Map<String,Object> current = (Map<String,Object>) snapshots.get(file.getFullPath().toString());
+                snapshot = current;
+            } catch (Exception failure) {
+                throw new IOException("Current editor source is unavailable: " + failure.getMessage(), failure);
+            }
+        }
+        List<String> lines = snapshot == null ? readFileLines(file)
+                : ((String) snapshot.get("text")).replaceFirst("^\\uFEFF", "").lines().toList();
 
         // Apply line range
         int start = startLine != null ? Math.max(1, startLine) : 1;
@@ -157,6 +174,13 @@ public class ReadFileTool extends AbstractTool {
 
         StringBuilder sb = new StringBuilder();
         sb.append("**File:** `").append(file.getFullPath().toString()).append("`\n"); //$NON-NLS-1$ //$NON-NLS-2$
+        if ("current".equals(source)) {
+            sb.append("**Source:** ").append(snapshot == null ? "saved" : "editor").append('\n');
+            if (snapshot != null) {
+                sb.append("**Editor dirty:** ").append(snapshot.get("dirty")).append('\n');
+                sb.append("**Document stamp:** ").append(snapshot.get("modification_stamp")).append('\n');
+            }
+        }
         if (startLine != null || endLine != null) {
             sb.append("**Lines:** ").append(start).append("-").append(end).append("\n"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
         }

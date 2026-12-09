@@ -109,9 +109,10 @@ public class ChatTurnContextTest {
         assertEquals(context.profileId(), context.toolExecutionContext().parentProfileId());
         assertEquals(AgentCapability.MUTATING,
                 context.toolExecutionContext().delegationCeiling());
-        assertEquals(session.getProjectPath(), input.projectPath());
+        String expectedPath = Path.of(session.getProjectPath()).toAbsolutePath().normalize().toString();
+        assertEquals(expectedPath, input.projectPath());
         assertEquals(session.getId(), input.sessionId());
-        assertEquals(session.getProjectPath(),
+        assertEquals(expectedPath,
                 gate.decide(new ToolCall("c1", "dynamic", "{}"), //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
                         unknownResolution("dynamic")) //$NON-NLS-1$
                         .context().projectPath());
@@ -164,9 +165,11 @@ public class ChatTurnContextTest {
         ChatToolGate firstGate = gate(firstTurn);
         ChatToolGate secondGate = gate(secondTurn);
 
-        assertEquals("/workspace/project-a", decision(firstGate).context().projectPath()); //$NON-NLS-1$
+        assertEquals(Path.of(first.getProjectPath()).toAbsolutePath().normalize().toString(),
+                decision(firstGate).context().projectPath());
         assertEquals("chat-a", decision(firstGate).context().sessionId()); //$NON-NLS-1$
-        assertEquals("/workspace/project-b", decision(secondGate).context().projectPath()); //$NON-NLS-1$
+        assertEquals(Path.of(second.getProjectPath()).toAbsolutePath().normalize().toString(),
+                decision(secondGate).context().projectPath());
         assertEquals("chat-b", decision(secondGate).context().sessionId()); //$NON-NLS-1$
     }
 

@@ -64,8 +64,11 @@ public final class EdtProjectAnalysisSupport {
             "^\\h*#\\h*(region|область)\\h+(.+)$", BSL_DECLARATION_FLAGS); //$NON-NLS-1$
     private static final Pattern END_REGION_DECLARATION = Pattern.compile(
             "^\\h*#\\h*(endregion|конецобласти)(?=\\h|;|$)[^\\r\\n]*$", BSL_DECLARATION_FLAGS); //$NON-NLS-1$
+    private static final String BSL_IDENTIFIER = "[\\p{L}_][\\p{L}\\p{N}_]*"; //$NON-NLS-1$
     private static final Pattern CALL_EXPRESSION = Pattern.compile(
-            "(?<![\\p{L}\\p{N}_])([\\p{L}_][\\p{L}\\p{N}_]*)\\h*\\("); //$NON-NLS-1$
+            "//[^\\r\\n]*|\"(?:\"\"|[^\"])*+\"|(?<![\\p{L}\\p{N}_.])" //$NON-NLS-1$
+                    + "(?<qualifier>(?:" + BSL_IDENTIFIER + "\\h*\\.\\h*)+|\\.\\h*)?" //$NON-NLS-1$ //$NON-NLS-2$
+                    + "(?<name>" + BSL_IDENTIFIER + ")\\h*\\("); //$NON-NLS-1$ //$NON-NLS-2$
     private static final Set<String> CALL_KEYWORDS = Set.of(
             "if", "for", "while", "try", "new", "если", "для", "пока", "попытка", "новый", //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$ //$NON-NLS-5$ //$NON-NLS-6$ //$NON-NLS-7$ //$NON-NLS-8$ //$NON-NLS-9$ //$NON-NLS-10$
             "procedure", "function", "процедура", "функция"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
@@ -274,6 +277,87 @@ public final class EdtProjectAnalysisSupport {
         return result;
     }
 
+    public JsonObject searchInCode(String projectName, String query, String searchType, String scope,
+                                   boolean compact, int maxResults, int offset, String source) {
+        if (maxResults < 1 || offset < 0 || !Set.of("saved", "current").contains(source)) {
+            throw new EdtToolException(EdtToolErrorCode.INVALID_ARGUMENT, "Invalid result limit, offset or source");
+        }
+        if (!compact && maxResults == 500 && offset == 0 && "saved".equals(source)) {
+            return searchInCode(projectName, query, searchType, scope);
+        }
+        IProject project = resolveExistingProject(projectName);
+        String type = defaulted(searchType, "text").toLowerCase(Locale.ROOT);
+        String area = defaulted(scope, "all").toLowerCase(Locale.ROOT);
+        if (!Set.of("text", "regex").contains(type) || !Set.of("all", "modules", "queries", "dcs").contains(area)
+                || query == null || query.isBlank()) {
+            throw new EdtToolException(EdtToolErrorCode.INVALID_ARGUMENT, "Expected a query and supported search type/scope");
+        }
+        Pattern pattern;
+        try {
+            pattern = Pattern.compile("regex".equals(type) ? query : Pattern.quote(query),
+                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        } catch (java.util.regex.PatternSyntaxException invalid) {
+            throw new EdtToolException(EdtToolErrorCode.INVALID_ARGUMENT, "Invalid search expression", invalid);
+        }
+        Map<?,?> editors = Map.of();
+        if ("current".equals(source)) {
+            try {
+                editors = (Map<?,?>) com.codepilot1c.core.edt.editor.EdtEditorService.getInstance()
+                        .readSources(projectName, null).get("sources");
+            } catch (Exception unavailable) {
+                throw new EdtToolException(EdtToolErrorCode.EDT_SERVICE_UNAVAILABLE, "Current editor sources are unavailable", unavailable);
+            }
+        }
+        JsonArray items = new JsonArray();
+        long matched = 0;
+        int scannedFiles = 0;
+        boolean more = false;
+        search: for (IFile file : codeFiles(project, area)) {
+            Map<?,?> editor = (Map<?,?>) editors.get(file.getFullPath().toString());
+            String text = editor == null ? readFile(file) : (String) editor.get("text");
+            scannedFiles++;
+            String[] lines = text.split("\\R", -1);
+            for (int line = 0; line < lines.length; line++) {
+                Matcher match = pattern.matcher(lines[line]);
+                if (!match.find()) continue;
+                if (matched++ < offset) continue;
+                if (items.size() == maxResults) { more = true; break search; }
+                JsonObject item = new JsonObject();
+                item.addProperty("file_path", stripSrc(toProjectPath(file)));
+                item.addProperty("line", line + 1);
+                item.addProperty("column", match.start() + 1);
+                if (compact) {
+                    item.addProperty("text", lines[line]);
+                } else {
+                    item.addProperty("file_uri", toFileUri(file));
+                    item.addProperty("match", match.group());
+                    item.addProperty("snippet", lines[line].trim());
+                    item.addProperty("search_type", type);
+                }
+                if (editor != null) {
+                    item.addProperty("editor_dirty", Boolean.TRUE.equals(editor.get("dirty")));
+                    item.addProperty("document_stamp", ((Number) editor.get("modification_stamp")).longValue());
+                }
+                items.add(item);
+            }
+        }
+        JsonObject result = base(projectName);
+        result.addProperty("query", query);
+        result.addProperty("search_type", type);
+        result.addProperty("scope", area);
+        result.addProperty("source", source);
+        result.addProperty("compact", compact);
+        result.add("results", items);
+        result.addProperty("returned_results", items.size());
+        result.addProperty("matched_at_least", matched);
+        result.addProperty("scanned_files", scannedFiles);
+        result.addProperty("truncated", more);
+        result.addProperty("has_more", more);
+        if (more) result.addProperty("next_offset", (long) offset + items.size());
+        else result.addProperty("total_results", matched);
+        return result;
+    }
+
     JsonObject methodCallHierarchy(
             String projectName,
             String methodFqn,
@@ -310,6 +394,27 @@ public final class EdtProjectAnalysisSupport {
         IProject project = resolveExistingProject(projectName);
         CodeIndex index = buildCodeIndex(project);
         return index.toGraphJson(projectName, modulePath);
+    }
+
+    Set<SavedCall> callsToExportedCommonMethods(IProject project) {
+        CodeIndex index = buildCodeIndex(project);
+        Set<SavedCall> result = new LinkedHashSet<>();
+        index.edgeLines.forEach((edge, lines) -> {
+            MethodInfo target = index.method(edge.target());
+            if (target.exported() && target.filePath().startsWith("CommonModules/")) { //$NON-NLS-1$
+                lines.forEach(line -> result.add(new SavedCall(edge.source().modulePath(), line,
+                        target.filePath(), target.name())));
+            }
+        });
+        return result;
+    }
+
+    record SavedCall(String sourcePath, int line, String targetPath, String method) {
+        SavedCall {
+            sourcePath = sourcePath.toLowerCase(Locale.ROOT);
+            targetPath = targetPath.toLowerCase(Locale.ROOT);
+            method = method.toLowerCase(Locale.ROOT);
+        }
     }
 
     JsonObject goToDefinition(String projectName, Map<String, Object> position, String symbolFqn) {
@@ -544,14 +649,17 @@ public final class EdtProjectAnalysisSupport {
             SourceText bodySource = new SourceText(body);
             Matcher matcher = CALL_EXPRESSION.matcher(body);
             while (matcher.find()) {
-                String name = matcher.group(1);
-                if (CALL_KEYWORDS.contains(normalize(name)) || name.equals(method.name())) {
+                String name = matcher.group("name"); //$NON-NLS-1$
+                String qualifier = matcher.group("qualifier"); //$NON-NLS-1$
+                if (name == null || CALL_KEYWORDS.contains(normalize(name))
+                        || qualifier == null && name.equals(method.name())) {
                     continue;
                 }
                 calls.add(new CallSite(
                         method.fqn(),
                         name,
-                        method.startLine() + bodySource.lineOf(matcher.start()) - 1));
+                        method.startLine() + bodySource.lineOf(matcher.start()) - 1,
+                        qualifier == null ? null : qualifier.substring(0, qualifier.lastIndexOf('.')).strip()));
             }
         }
         return calls;
@@ -590,27 +698,31 @@ public final class EdtProjectAnalysisSupport {
                 }
                 LinkedHashSet<MethodKey> namedTargets = byName.getOrDefault(
                         normalize(call.calleeName()), new LinkedHashSet<>());
-                List<MethodKey> localTargets = namedTargets.stream()
-                        .filter(target -> normalize(target.modulePath()).equals(normalize(from.modulePath())))
-                        .toList();
-                MethodKey target = null;
-                String resolution = ""; //$NON-NLS-1$
-                if (localTargets.size() == 1) {
-                    target = localTargets.get(0);
-                    resolution = "same_module"; //$NON-NLS-1$
-                } else if (localTargets.isEmpty() && namedTargets.size() == 1) {
-                    target = namedTargets.iterator().next();
-                    resolution = "unique_name"; //$NON-NLS-1$
+                List<MethodKey> candidates;
+                String resolution;
+                if (call.qualifier() != null) {
+                    String targetPath = "commonmodules/" + normalize(call.qualifier()) + "/module.bsl"; //$NON-NLS-1$ //$NON-NLS-2$
+                    candidates = namedTargets.stream()
+                            .filter(target -> normalize(target.modulePath()).equals(targetPath) && methods.get(target).exported())
+                            .toList();
+                    resolution = "qualified_common_module"; //$NON-NLS-1$
+                } else {
+                    List<MethodKey> localTargets = namedTargets.stream()
+                            .filter(target -> normalize(target.modulePath()).equals(normalize(from.modulePath())))
+                            .toList();
+                    candidates = localTargets.isEmpty() ? List.copyOf(namedTargets) : localTargets;
+                    resolution = localTargets.isEmpty() ? "unique_name" : "same_module"; //$NON-NLS-1$ //$NON-NLS-2$
                 }
-                if (target == null) {
+                if (candidates.size() != 1) {
                     unresolvedCalls.add(new UnresolvedCall(
                             from,
                             call.calleeName(),
                             call.line(),
-                            namedTargets.isEmpty() ? "not_found" : "ambiguous", //$NON-NLS-1$ //$NON-NLS-2$
-                            namedTargets.size()));
+                            candidates.isEmpty() ? "not_found" : "ambiguous", //$NON-NLS-1$ //$NON-NLS-2$
+                            candidates.size()));
                     continue;
                 }
+                MethodKey target = candidates.get(0);
                 callees.computeIfAbsent(from, ignored -> new LinkedHashSet<>()).add(target);
                 callers.computeIfAbsent(target, ignored -> new LinkedHashSet<>()).add(from);
                 edgeLines.computeIfAbsent(
@@ -754,14 +866,15 @@ public final class EdtProjectAnalysisSupport {
     private boolean matchesCodeScope(IFile file, String scope) {
         String extension = safe(file.getFileExtension()).toLowerCase(Locale.ROOT);
         String path = stripSrc(toProjectPath(file)).toLowerCase(Locale.ROOT);
+        if ("dcs".equals(scope)) return extension.equals("dcs");
         if ("queries".equals(scope)) { //$NON-NLS-1$
-            return extension.equals("query") || extension.equals("sdbl") || path.contains("/queries/") //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+            return extension.equals("dcs") || extension.equals("query") || extension.equals("sdbl") || path.contains("/queries/") //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
                     || path.contains("/query"); //$NON-NLS-1$
         }
         if ("modules".equals(scope)) { //$NON-NLS-1$
             return extension.equals("bsl"); //$NON-NLS-1$
         }
-        return extension.equals("bsl") || extension.equals("query") || extension.equals("sdbl") || extension.equals("mdo"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
+        return extension.equals("bsl") || extension.equals("query") || extension.equals("sdbl") || extension.equals("dcs") || extension.equals("mdo"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
     }
 
     private void searchFile(IFile file, String query, String searchType, Pattern regex, JsonArray results) {
@@ -792,7 +905,7 @@ public final class EdtProjectAnalysisSupport {
         }
     }
 
-    private String readFile(IFile file) {
+    String readFile(IFile file) {
         try (InputStream stream = file.getContents();
                 BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
             StringBuilder builder = new StringBuilder();
@@ -1010,7 +1123,7 @@ public final class EdtProjectAnalysisSupport {
 
     private record SectionInfo(String name, int startLine, int endLine) { }
 
-    private record CallSite(String callerFqn, String calleeName, int line) { }
+    private record CallSite(String callerFqn, String calleeName, int line, String qualifier) { }
 
     private record MethodKey(String modulePath, String methodName) { }
 

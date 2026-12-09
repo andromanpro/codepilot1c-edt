@@ -1,11 +1,11 @@
 """Native EDT merge integration audit using NEW disposable workspace projects.
 
 Requires --apply, running EDT Bridge, and a NEW output directory underneath
-.runs/creation-audit. Uses no infobase, Git merge or desktop input. Cleans its own
-marked fixtures in finally. Credentials stay in the local MCP client only.
+.runs/creation-audit. An optional runtime profile verifies delivery to its own
+file infobase. Cleans its marked projects in finally. No Git merge or desktop input.
 """
 from pathlib import Path
-import argparse, hashlib, json, runpy, time, urllib.error, xml.etree.ElementTree as ET
+import argparse, gc, hashlib, json, runpy, time, urllib.error, xml.etree.ElementTree as ET
 
 Client = runpy.run_path(str(Path(__file__).with_name('audit-edt-creation.py')))['Client']
 CONTENT = {
@@ -32,11 +32,41 @@ def fingerprints(project):
             for f in sorted((project / 'src').rglob('*')) if f.is_file()}
 
 
+def calculate_in_database(profile, database):
+    import pythoncom
+    import win32com.client
+
+    connector = connection = keepalive = None
+    pythoncom.CoInitialize()
+    try:
+        reader = runpy.run_path(str(Path(profile['com_reader']).resolve(strict=True)))
+        connector, _, keepalive = reader['explicit_connector'](
+            Path(profile['com_dll']).resolve(strict=True), pythoncom, win32com.client.Dispatch)
+        connection = connector.Connect(f'File="{database}";')
+        version = str(connection.NewObject('СистемнаяИнформация').ВерсияПриложения)
+        assert version == profile['runtime_version'], version
+        return {'platform': version, 'calculate': int(connection.MergeAudit.Calculate())}
+    finally:
+        connection = connector = None
+        gc.collect()
+        pythoncom.CoUninitialize()
+        if keepalive is not None:
+            keepalive[1].close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', default=str(Path.home() / '.codex/config.toml'))
     parser.add_argument('--server', default='edt_bridge')
     parser.add_argument('--output', required=True)
+    parser.add_argument('--compatibility-version', default='8.5.1',
+                        help='Compatibility version of the synthetic configurations')
+    parser.add_argument('--verify-checkpoint', action='store_true',
+                        help='Save the conflict decisions and restore them in a fresh native comparison')
+    parser.add_argument('--skip-window-snapshot', action='store_true',
+                        help='Keep native handoff checks without requiring a screenshot-capable EDT launcher')
+    parser.add_argument('--runtime-profile', type=Path,
+                        help='Verify behavior before and after delivery to a fresh file infobase')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     out = Path(args.output).resolve()
@@ -56,9 +86,15 @@ def main():
             if time.monotonic() > deadline:
                 raise
             time.sleep(1)
-    wait_until(lambda: c.rpc('tools/list', {})['tools'], lambda ts: any(t['name'] == 'edt_window' for t in ts))
+    required = {'edt_window', 'edt_compare', 'edt_merge_plan', 'edt_merge_result', 'edt_merge_apply'}
+    if args.verify_checkpoint:
+        required.add('edt_merge_checkpoint')
+    wait_until(lambda: required - {tool['name'] for tool in c.rpc('tools/list', {'profile': 'legacy'})['tools']},
+               lambda missing: not missing)
     out.mkdir(parents=True)
     report = {'checks': [], 'cleanup': [], 'manual_gui_input_tested': False}
+    runtime = json.loads(args.runtime_profile.read_text(encoding='utf-8')) if args.runtime_profile else None
+    database = out / 'infobase'
     fixtures, sessions = {}, []
     suffix = str(time.time_ns())[-10:]
 
@@ -104,7 +140,7 @@ def main():
             path = out / side.lower() / 'project'
             path.parent.mkdir()
             job(c.call('edt_project_create', {'project': name, 'configuration_name': 'MergeAudit',
-                                             'version': '8.5.1', 'project_path': str(path)}))
+                                             'version': args.compatibility_version, 'project_path': str(path)}))
             wait_until(lambda: (path / 'src/Configuration/Configuration.mdo').exists(), bool)
             configuration = ET.parse(path / 'src/Configuration/Configuration.mdo').getroot()
             (path / '.edt-bridge-creation-audit.json').write_text(json.dumps({
@@ -126,6 +162,16 @@ def main():
                      'module_kind': 'module', 'create_if_missing': True, 'initial_content': content})
             c.mutate('create_metadata', {'project': name, 'kind': 'Catalog', 'name': 'MergeItems',
                                         'properties': {'descriptionLength': 40 if side == 'Other' else 25}})
+        if runtime:
+            provision = {'project': fixtures['Main']['name'], 'database_path': str(database),
+                         'runtime_version': runtime['runtime_version']}
+            preview = c.call('edt_infobase_provision', provision)
+            report['database_provision'] = job(c.call('edt_infobase_provision', {
+                **provision, 'dry_run': False, 'expected_preview_sha256': preview['preview_sha256'],
+            }))
+            check('fresh_synthetic_database_provisioned', (database / '1Cv8.1CD').is_file())
+            report['runtime_before_merge'] = calculate_in_database(runtime, database)
+            check('baseline_function_returns_1', report['runtime_before_merge']['calculate'] == 1)
         before = {side: fingerprints(f['path']) for side, f in fixtures.items()}
         mainpath = fixtures['Main']['path']
         identities = {str(p.relative_to(mainpath)): ET.parse(p).getroot().get('uuid')
@@ -158,13 +204,16 @@ def main():
         check('handoff_reuses_existing_editor', repeated['editor_reused'] and repeated['editor_input_uuid'] == handoff['editor_input_uuid'])
         check('same_native_session_highlight_and_question_column', handoff['session_id'] == sid)
         check('handoff_does_not_write_sources', before == {side: fingerprints(f['path']) for side, f in fixtures.items()})
-        # Capture only the verified native EDT process/window. No activation/input.
-        time.sleep(2)  # Native editor layout/rendering is asynchronous.
-        windows = c.call('edt_process_snapshot', {'action': 'list', 'process_id': handoff['process_id']})
-        process = next(p for p in windows['processes'] if p['process_id'] == handoff['process_id'])
-        window = next(w for w in process['windows'] if w['visible'] and w['owner_window_id'] == '0x0' and 'Development Tools' in w['title'])
-        report['screenshot'] = c.call('edt_process_snapshot', {'action': 'snapshot', 'process_id': process['process_id'],
-                                    'process_started_at': process['process_started_at'], 'window_id': window['window_id']})
+        if not args.skip_window_snapshot:
+            # Capture only the verified native EDT process/window. No activation/input.
+            time.sleep(2)  # Native editor layout/rendering is asynchronous.
+            windows = c.call('edt_process_snapshot', {'action': 'list', 'process_id': handoff['process_id']})
+            process = next(p for p in windows['processes'] if p['process_id'] == handoff['process_id'])
+            window = next(w for w in process['windows'] if w['visible'] and w['owner_window_id'] == '0x0'
+                          and 'Development Tools' in w['title'])
+            report['screenshot'] = c.call('edt_process_snapshot', {'action': 'snapshot',
+                'process_id': process['process_id'], 'process_started_at': process['process_started_at'],
+                'window_id': window['window_id']})
         oldplan = c.call('edt_merge_plan', {'session_id': sid})
         detail = c.call('edt_merge_result', a)
         patched = c.call('edt_merge_result', {**a, 'action': 'patch', 'expected_node_sha256': detail['node_sha256'],
@@ -178,6 +227,37 @@ def main():
         blocked('invalid_custom_blocks_apply', lambda: c.call('edt_merge_apply', {'session_id': sid, 'expected_plan_sha256': invalid['plan_sha256']}), 'syntax errors')
         c.call('edt_merge_result', {**a, 'action': 'write', 'expected_node_sha256': bad['node_sha256'], 'content': CUSTOM})
         plan = c.call('edt_merge_plan', {'session_id': sid})
+        if args.verify_checkpoint:
+            checkpoint = c.call('edt_merge_checkpoint', {'action': 'save', 'session_id': sid,
+                                'expected_plan_sha256': plan['plan_sha256']})
+            report['checkpoint_saved'] = checkpoint
+            saved = c.call('edt_merge_checkpoint', {'action': 'read', 'checkpoint_id': checkpoint['checkpoint_id']})
+            check('checkpoint_read_reproduces_saved_fingerprint',
+                  saved['checkpoint_sha256'] == checkpoint['checkpoint_sha256'])
+            c.call('edt_compare', {'action': 'close', 'session_id': sid})
+            sessions.remove(sid)
+            sid, nodes = compare()
+            calc = next(n for n in nodes if n.get('main_name') == 'Calculate')
+            restored_node = {'session_id': sid, 'node_id': calc['node_id']}
+            blank_plan = c.call('edt_merge_plan', {'session_id': sid})
+            restore = {'action': 'restore', 'session_id': sid, 'checkpoint_id': checkpoint['checkpoint_id'],
+                       'expected_checkpoint_sha256': checkpoint['checkpoint_sha256'],
+                       'expected_plan_sha256': blank_plan['plan_sha256'], 'replace_plan': True}
+            blocked('incorrect_checkpoint_hash_rejected', lambda: c.call('edt_merge_checkpoint', {
+                **restore, 'expected_checkpoint_sha256': '0' * 64,
+            }), 'STALE')
+            result = c.call('edt_merge_checkpoint', restore)
+            report['checkpoint_restore'] = result
+            report['checkpoint_restored_tree'] = c.call('edt_compare', {
+                'action': 'tree', 'session_id': sid, 'changes_only': False, 'limit': 500,
+            })['nodes']
+            save()
+            check('checkpoint_restores_conflict_decisions_without_source_writes',
+                  result['restored'] and not result['partial_restore']
+                  and before == {side: fingerprints(f['path']) for side, f in fixtures.items()})
+            check('checkpoint_restores_exact_custom_method', c.call('edt_merge_result', restored_node)['result'] == CUSTOM)
+            plan = c.call('edt_merge_plan', {'session_id': sid})
+            a = restored_node
         source = fixtures['Other']['path'] / 'src/CommonModules/MergeAudit/Module.bsl'
         original = source.read_bytes()
         try:
@@ -200,6 +280,14 @@ def main():
         report['diagnostics'] = c.call('get_diagnostics', {'scope': 'project', 'project_name': fixtures['Main']['name'],
                                       'object': 'MergeAudit', 'severity': 'error', 'wait_ms': 2000})
         check('merged_module_has_no_error_diagnostics', '**ERROR**' not in report['diagnostics'].get('text', ''))
+        if runtime:
+            report['database_update'] = c.call('edt_diagnostics', {
+                'command': 'update_infobase', 'project_name': fixtures['Main']['name'],
+                'keep_connected': False, 'async': False,
+            })
+            check('merged_project_delivered_to_synthetic_database', report['database_update']['updated'] is True)
+            report['runtime_after_merge'] = calculate_in_database(runtime, database)
+            check('merged_function_returns_13', report['runtime_after_merge']['calculate'] == 13)
         sid2, nodes2 = compare()
         historical = c.call('edt_compare', {'action': 'status', 'session_id': sid})
         check('old_status_does_not_bind_new_native_session', historical['applied'] and not historical['native_session_present'] and historical['session_replaced'])

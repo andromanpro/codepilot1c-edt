@@ -10,6 +10,7 @@ import com.codepilot1c.core.edt.metadata.MetadataOperationException;
  */
 public enum FormUsage {
     OBJECT,
+    RECORD,
     LIST,
     CHOICE,
     AUXILIARY;
@@ -21,6 +22,7 @@ public enum FormUsage {
         String normalized = value.trim().toLowerCase(Locale.ROOT);
         return switch (normalized) {
             case "object", "item", "element", "формаэлемента" -> OBJECT; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
+            case "record", "формазаписи", "запись" -> RECORD;
             case "list", "формасписка" -> LIST; //$NON-NLS-1$ //$NON-NLS-2$
             case "choice", "формавыбора" -> CHOICE; //$NON-NLS-1$ //$NON-NLS-2$
             case "auxiliary", "aux", "additional", "дополнительная", "default" -> AUXILIARY; //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$ //$NON-NLS-5$

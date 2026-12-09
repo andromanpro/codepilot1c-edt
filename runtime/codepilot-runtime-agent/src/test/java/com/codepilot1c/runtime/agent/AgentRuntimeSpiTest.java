@@ -359,6 +359,8 @@ public class AgentRuntimeSpiTest {
 
         assertEquals(Optional.of(hints), annotated.annotations());
         assertEquals(Optional.empty(), plain.annotations());
+        assertFalse(annotated.returnsControl());
+        assertFalse(plain.returnsControl());
         annotated.inputSchema().addProperty("mutated", true); //$NON-NLS-1$
         assertFalse(annotated.inputSchema().has("mutated")); //$NON-NLS-1$
     }

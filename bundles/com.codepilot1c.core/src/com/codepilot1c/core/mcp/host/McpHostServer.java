@@ -3,8 +3,11 @@ package com.codepilot1c.core.mcp.host;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
+import com.codepilot1c.core.agent.worker.WorkerExternalSessions;
 import com.codepilot1c.core.logging.VibeLogger;
+import com.codepilot1c.core.tools.ToolRegistry;
 import com.codepilot1c.core.mcp.host.prompt.PromptTemplateProvider;
 import com.codepilot1c.core.mcp.host.resource.DiagnosticsResourceProvider;
 import com.codepilot1c.core.mcp.host.resource.IMcpResourceProvider;
@@ -13,8 +16,9 @@ import com.codepilot1c.core.mcp.host.resource.WorkspaceResourceProvider;
 import com.codepilot1c.core.mcp.host.session.McpHostSession;
 import com.codepilot1c.core.mcp.host.discovery.McpHostInstanceRegistryPublisher;
 import com.codepilot1c.core.mcp.host.discovery.McpHostInstanceEndpoint;
+import com.codepilot1c.core.mcp.host.llm.McpHostLlmBroker;
 import com.codepilot1c.core.mcp.host.transport.McpHostHttpTransport;
-import com.codepilot1c.core.mcp.host.transport.McpBearerAuthorization;
+import com.codepilot1c.core.mcp.host.transport.McpHostOAuthService;
 
 public class McpHostServer implements IMcpHostServer {
 
@@ -23,6 +27,7 @@ public class McpHostServer implements IMcpHostServer {
     private McpHostConfig config;
     private McpHostHttpTransport httpTransport;
     private McpHostRequestRouter router;
+    private WorkerExternalSessions externalSessions;
     private McpHostInstanceRegistryPublisher instanceRegistryPublisher;
     private volatile boolean running;
 
@@ -32,6 +37,12 @@ public class McpHostServer implements IMcpHostServer {
 
     @Override
     public synchronized void start() {
+        startUnpublished();
+        publishInstance();
+    }
+
+    @Override
+    public synchronized void startUnpublished() {
         if (running) {
             return;
         }
@@ -41,9 +52,11 @@ public class McpHostServer implements IMcpHostServer {
         }
 
         try {
-            if(!java.net.InetAddress.getByName(config.getBindAddress()).isLoopbackAddress())throw new IllegalStateException("EDT Agent Bridge binds only to loopback");
-        } catch(java.net.UnknownHostException e){throw new IllegalArgumentException("Invalid MCP bind address",e);}
-        if(config.getBearerToken()==null || config.getBearerToken().isBlank())throw new IllegalStateException("MCP bearer token is required");
+            ToolRegistry.getInstance().awaitInitialToolContributions(30000);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while preparing the MCP tool catalog", interrupted);
+        }
         DefaultMcpToolExposurePolicy exposurePolicy = new DefaultMcpToolExposurePolicy(config);
         List<IMcpResourceProvider> resourceProviders = List.of(
             new WorkspaceResourceProvider(),
@@ -58,10 +71,11 @@ public class McpHostServer implements IMcpHostServer {
         );
 
         if (config.isHttpEnabled()) {
+            externalSessions = new WorkerExternalSessions();
             String bearerToken = config.getAuthMode() == McpHostConfig.AuthMode.OAUTH_ONLY
                     ? "" //$NON-NLS-1$
                     : config.getBearerToken();
-            McpBearerAuthorization oauthService = new McpBearerAuthorization(
+            McpHostOAuthService oauthService = new McpHostOAuthService(
                 config.getBindAddress(),
                 config.getPort(),
                 bearerToken
@@ -72,15 +86,14 @@ public class McpHostServer implements IMcpHostServer {
                 oauthService,
                 router,
                 config.getAuthMode(),
-                Duration.ofSeconds(config.getSessionIdleTimeoutSeconds())
+                Duration.ofSeconds(config.getSessionIdleTimeoutSeconds()),
+                new McpHostLlmBroker(config.isLlmEnabled()),
+                externalSessions
             );
             try {
                 httpTransport.start();
-                publishInstanceAfterBind();
-            } catch (RuntimeException | LinkageError failure) {
-                try { httpTransport.stop(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
-                httpTransport = null;
-                try { unpublishInstance(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            } catch (RuntimeException | Error failure) {
+                externalSessions.revoke("host_start_failed");
                 throw failure;
             }
         }
@@ -92,8 +105,12 @@ public class McpHostServer implements IMcpHostServer {
 
     @Override
     public synchronized void stop() {
-        if (!running) {
+        if (!running && httpTransport == null && externalSessions == null) {
             return;
+        }
+        if (externalSessions != null) {
+            externalSessions.revoke("host_stopped");
+            externalSessions = null;
         }
         try {
             if (httpTransport != null) {
@@ -110,6 +127,21 @@ public class McpHostServer implements IMcpHostServer {
     @Override
     public boolean isRunning() {
         return running;
+    }
+
+    @Override
+    public synchronized boolean matchesRunningConfiguration(McpHostConfig candidate) {
+        return running && config.sameRuntimeSettings(candidate);
+    }
+
+    @Override
+    public synchronized int boundHttpPort() {
+        return httpTransport != null ? httpTransport.getBoundPort() : -1;
+    }
+
+    @Override
+    public synchronized Optional<WorkerExternalSessions> getWorkerExternalSessions() {
+        return Optional.ofNullable(externalSessions);
     }
 
     @Override
@@ -135,7 +167,11 @@ public class McpHostServer implements IMcpHostServer {
         return List.copyOf(httpTransport.getSessionsSnapshot());
     }
 
-    private void publishInstanceAfterBind() {
+    @Override
+    public synchronized void publishInstance() {
+        if (!running || httpTransport == null || instanceRegistryPublisher != null) {
+            return;
+        }
         String opId = java.util.UUID.randomUUID().toString();
         try {
             McpHostInstanceRegistryPublisher publisher = McpHostInstanceRegistryPublisher.fromSystemProperties();

@@ -7,6 +7,10 @@ import org.eclipse.core.resources.IWorkspaceRoot;
 import org.eclipse.core.resources.ResourcesPlugin;
 
 import com._1c.g5.v8.dt.platform.services.model.InfobaseReference;
+import com._1c.g5.v8.dt.core.platform.IExtensionProject;
+import com._1c.g5.v8.dt.core.platform.IExternalObjectProject;
+import com._1c.g5.v8.dt.core.platform.IV8Project;
+import com.codepilot1c.core.edt.metadata.EdtMetadataGateway;
 
 /**
  * Resolves project/runtime launch inputs from EDT workspace state.
@@ -15,6 +19,7 @@ public class EdtProjectResolver {
 
     private final EdtRuntimeService runtimeService;
     private final EdtLaunchConfigurationService launchConfigurationService;
+    private final EdtMetadataGateway metadataGateway;
 
     public EdtProjectResolver() {
         this(new EdtRuntimeService(), new EdtLaunchConfigurationService());
@@ -22,20 +27,61 @@ public class EdtProjectResolver {
 
     EdtProjectResolver(EdtRuntimeService runtimeService,
             EdtLaunchConfigurationService launchConfigurationService) {
+        this(runtimeService, launchConfigurationService, new EdtMetadataGateway());
+    }
+
+    EdtProjectResolver(EdtRuntimeService runtimeService,
+            EdtLaunchConfigurationService launchConfigurationService, EdtMetadataGateway metadataGateway) {
         this.runtimeService = runtimeService;
         this.launchConfigurationService = launchConfigurationService;
+        this.metadataGateway = metadataGateway;
+    }
+
+    /** Resolve the native owner of a test infobase without changing the caller's project scope. */
+    public String resolveTestRuntimeProjectName(String projectName, File workspaceRoot) {
+        if (projectName == null || projectName.isBlank() || workspaceRoot == null) {
+            throw new EdtToolException(EdtToolErrorCode.INVALID_ARGUMENT, "project_name and workspace are required");
+        }
+        IProject project = metadataGateway.resolveProject(projectName);
+        requireOpenTestProject(project);
+        var manager = metadataGateway.getV8ProjectManager();
+        IV8Project model = manager.getProject(projectName);
+        if (model == null) {
+            model = manager.getProjects(IV8Project.class).stream()
+                    .filter(candidate -> candidate != null && candidate.getProject() != null
+                            && projectName.equals(candidate.getProject().getName()))
+                    .findFirst().orElse(null);
+        }
+        if (model == null) {
+            throw new EdtToolException(EdtToolErrorCode.EDT_NOT_READY, "The EDT project model is unavailable");
+        }
+        IProject owner;
+        if (model instanceof IExtensionProject extension) {
+            owner = extension.getParentProject();
+        } else if (model instanceof IExternalObjectProject external) {
+            owner = external.getParentProject();
+        } else {
+            return projectName;
+        }
+        requireOpenTestProject(owner);
+        if (projectName.equals(owner.getName())) {
+            throw new EdtToolException(EdtToolErrorCode.INVALID_ARGUMENT, "A child EDT project cannot be its own parent");
+        }
+        return owner.getName();
+    }
+
+    private static void requireOpenTestProject(IProject project) {
+        if (project == null || !project.exists()) {
+            throw new EdtToolException(EdtToolErrorCode.PROJECT_NOT_FOUND, "The EDT test project or its parent was not found");
+        }
+        if (!project.isOpen()) {
+            throw new EdtToolException(EdtToolErrorCode.EDT_NOT_READY, "The EDT test project or its parent is closed");
+        }
     }
 
     public EdtResolvedLaunchInputs resolveLaunchInputs(String projectName, File workspaceRoot) {
         InfobaseReference infobase = resolveInfobase(projectName, workspaceRoot);
-
-        EdtLaunchConfigurationService.LaunchConfigurationSettings launchConfiguration;
-        try {
-            launchConfiguration = launchConfigurationService.resolveRuntimeClientConfiguration(projectName, workspaceRoot);
-        } catch (Exception e) {
-            throw new EdtToolException(EdtToolErrorCode.LAUNCH_CONFIG_NOT_FOUND,
-                    "Failed to read EDT launch configuration: " + e.getMessage(), e); //$NON-NLS-1$
-        }
+        var launchConfiguration = resolveRuntimeClientConfiguration(projectName, workspaceRoot);
         if (launchConfiguration == null) {
             throw new EdtToolException(EdtToolErrorCode.LAUNCH_CONFIG_NOT_FOUND,
                     "EDT launch configuration not found for project: " + projectName); //$NON-NLS-1$
@@ -72,6 +118,16 @@ public class EdtProjectResolver {
             return runtimeService.resolveDefaultInfobase(projectName);
         } catch (IllegalStateException e) {
             throw mapInfobaseFailure(projectName, e);
+        }
+    }
+
+    public EdtLaunchConfigurationService.LaunchConfigurationSettings resolveRuntimeClientConfiguration(
+            String projectName, File workspaceRoot) {
+        try {
+            return launchConfigurationService.resolveRuntimeClientConfiguration(projectName, workspaceRoot);
+        } catch (Exception e) {
+            throw new EdtToolException(EdtToolErrorCode.LAUNCH_CONFIG_NOT_FOUND,
+                    "Failed to read EDT launch configuration: " + e.getMessage(), e);
         }
     }
 

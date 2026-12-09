@@ -37,6 +37,7 @@ final class FormResultPayloads {
         structured.addProperty("attributes_removed", result.attributesRemoved()); //$NON-NLS-1$
         structured.addProperty("layout_operations_applied", result.layoutOperationsApplied()); //$NON-NLS-1$
         addStubBlock(structured, result.handlerStubs());
+        addPersistenceStatus(structured, result.persistencePending());
         return structured;
     }
 
@@ -45,7 +46,16 @@ final class FormResultPayloads {
         structured.addProperty("form_fqn", result.formFqn()); //$NON-NLS-1$
         structured.addProperty("operations_applied", result.operationsApplied()); //$NON-NLS-1$
         addStubBlock(structured, result.handlerStubs());
+        addPersistenceStatus(structured, result.persistencePending());
         return structured;
+    }
+
+    private static void addPersistenceStatus(JsonObject structured, boolean pending) {
+        if (pending) {
+            structured.addProperty("model_committed", true); //$NON-NLS-1$
+            structured.addProperty("persistence_pending", true); //$NON-NLS-1$
+            structured.addProperty("complete", false); //$NON-NLS-1$
+        }
     }
 
     static JsonObject partialFailure(FormRecipePartialFailureException failure) {

@@ -6,6 +6,40 @@ import java.util.*;
 import com._1c.g5.v8.dt.moxel.*;
 import com._1c.g5.v8.dt.moxel.content.ContentFactory;
 public class SpreadsheetSemanticMergeTest {
+    @Test
+    public void comparesCellChangesAtOneBasedCoordinatesAndPagesShiftedRows() {
+        var before = doc("Original");
+        var after = doc("New");
+        after.getRows().put(2, after.getRows().removeKey(0));
+        var first = SpreadsheetSemanticMerge.compareCells(before, after, 0, 1);
+        assertEquals(2, first.total());
+        assertTrue(first.hasMore());
+        assertEquals(1, first.cells().get(0).row());
+        assertEquals(1, first.cells().get(0).column());
+        assertEquals(new SpreadsheetSemanticMerge.CellValueChange("present", "absent"),
+                first.cells().get(0).properties().get("presence"));
+        var second = SpreadsheetSemanticMerge.compareCells(before, after, 1, 1);
+        assertEquals(3, second.cells().get(0).row());
+        assertFalse(second.hasMore());
+        assertEquals("Original", text(before));
+    }
+
+    @Test
+    public void comparesStylesByValueAndReportsTextAndParameterSeparately() {
+        var before = doc("Original");
+        var after = doc("New");
+        after.getFormats().add(0, MoxelFactory.eINSTANCE.createFormat());
+        after.getFormats().get(0).setWidth(55);
+        cell(after).setFormatIndex(1);
+        cell(after).setParameter("NewParameter");
+        var comparison = SpreadsheetSemanticMerge.compareCells(before, after, 0, 20);
+        assertEquals(1, comparison.total());
+        var properties = comparison.cells().get(0).properties();
+        assertEquals(Set.of("text", "parameter"), properties.keySet());
+        assertEquals("NewParameter", properties.get("parameter").after());
+        assertTrue(properties.get("text").after().contains("New"));
+    }
+
     private SpreadsheetDocument doc(String text){var d=MoxelFactory.eINSTANCE.createSpreadsheetDocument();d.getFormats().add(MoxelFactory.eINSTANCE.createFormat());var row=MoxelFactory.eINSTANCE.createRow();var cell=MoxelFactory.eINSTANCE.createCell();var t=ContentFactory.eINSTANCE.createLocalString();t.getContent().put("#",text);cell.setText(t);row.getCells().put(0,cell);d.getRows().put(0,row);return d;}
     private Cell cell(SpreadsheetDocument d){return d.getRows().get(Integer.valueOf(0)).getCells().get(Integer.valueOf(0));}
     private String text(SpreadsheetDocument d){return cell(d).getText().getContent().get("#");}
@@ -37,6 +71,23 @@ public class SpreadsheetSemanticMergeTest {
     @Test public void positionsAreOneBasedAndIdsStable(){var a=run(doc("base"),doc("one"),doc("two"),null);var d=a.differences().get(0);assertEquals(1,d.row());assertEquals(1,d.col());assertEquals(d.id(),run(doc("base"),doc("one"),doc("two"),null).differences().get(0).id());}
     @Test public void localizedTextCannotCollideWithMapDelimiters(){var b=doc("x, java.lang.String:ru=y");var m=doc("x, java.lang.String:ru=y");var o=doc("x");cell(o).getText().getContent().put("ru","y");var a=run(b,m,o,null);assertEquals("x",text(a.result()));assertEquals("y",cell(a.result()).getText().getContent().get("ru"));assertFalse(a.differences().isEmpty());}
     @Test public void manualRowShiftBlocksCoordinateBasedAutomaticEdits(){var b=doc("anchor");var m=doc("anchor");var o=doc("anchor");cell(o).setParameter("source edit");var r=doc("filler");var moved=doc("anchor").getRows().removeKey(0);r.getRows().put(1,moved);var a=run(b,m,o,r);assertEquals("/structure",a.differences().get(0).path());assertEquals(1,a.unresolved());assertEquals("filler",text(a.result()));assertNull(cell(a.result()).getParameter());assertEquals("anchor",a.result().getRows().get(Integer.valueOf(1)).getCells().get(Integer.valueOf(0)).getText().getContent().get("#"));}
+    @Test public void priorityModesKeepIndependentPropertiesAndChooseOnlyConflictingText(){
+        var b=doc("base");var m=doc("main");var o=doc("other");cell(m).setParameter("local parameter");cell(o).getText().getContent().put("ru","source translation");
+        for(String mode:List.of("PRIORITY_MAIN","PRIORITY_OTHER")){
+            var a=SpreadsheetSemanticMerge.applyMode(b,m,o,mode);assertEquals(0,a.analysis().unresolved());assertEquals(mode.endsWith("MAIN")?"main":"other",text(a.analysis().result()));
+            assertEquals("local parameter",cell(a.analysis().result()).getParameter());assertEquals("source translation",cell(a.analysis().result()).getText().getContent().get("ru"));assertFalse(a.decisions().isEmpty());
+        }
+        assertEquals("main",text(m));assertNull(cell(m).getText().getContent().get("ru"));assertNull(cell(o).getParameter());
+    }
+    @Test public void wholeSideModesDoNotMergePropertiesFromOtherSide(){
+        var b=doc("base");var m=doc("main");var o=doc("other");cell(o).setParameter("remote");
+        var left=SpreadsheetSemanticMerge.applyMode(b,m,o,"MAIN");assertEquals("main",text(left.analysis().result()));assertNull(cell(left.analysis().result()).getParameter());assertEquals(0,left.analysis().unresolved());
+        var right=SpreadsheetSemanticMerge.applyMode(b,m,o,"OTHER");assertEquals("other",text(right.analysis().result()));assertEquals("remote",cell(right.analysis().result()).getParameter());assertEquals(0,right.analysis().unresolved());
+    }
+    @Test public void priorityWithoutAncestorUsesExplicitSideForAmbiguousDifferences(){var a=SpreadsheetSemanticMerge.applyMode(null,doc("left"),doc("right"),"PRIORITY_OTHER");assertFalse(a.analysis().threeWay());assertEquals("right",text(a.analysis().result()));assertEquals(0,a.analysis().unresolved());}
+    @Test public void priorityDoesNotGuessAcrossShiftedRows(){var b=doc("anchor");var m=doc("anchor");var o=doc("anchor");o.getRows().put(1,o.getRows().removeKey(0));for(String mode:List.of("PRIORITY_MAIN","PRIORITY_OTHER")){var a=SpreadsheetSemanticMerge.applyMode(b,m,o,mode);assertEquals(1,a.analysis().unresolved());assertTrue(a.decisions().isEmpty());assertEquals("anchor",text(a.analysis().result()));}}
+    @Test public void wholeOtherExplicitlyResolvesStructuralConflict(){var b=doc("anchor");var o=doc("anchor");o.getRows().put(1,o.getRows().removeKey(0));var a=SpreadsheetSemanticMerge.applyMode(b,doc("anchor"),o,"OTHER");assertEquals(0,a.analysis().unresolved());assertNull(a.analysis().result().getRows().get(Integer.valueOf(0)));assertNotNull(a.analysis().result().getRows().get(Integer.valueOf(1)));}
+    @Test public void unknownModeIsRejected(){assertThrows(IllegalArgumentException.class,()->SpreadsheetSemanticMerge.applyMode(null,doc("left"),doc("right"),"random"));assertThrows(IllegalArgumentException.class,()->SpreadsheetSemanticMerge.applyMode(null,doc("left"),doc("right"),null));}
     private SpreadsheetDocument repeated(boolean columns,int count){var d=MoxelFactory.eINSTANCE.createSpreadsheetDocument();d.getFormats().add(MoxelFactory.eINSTANCE.createFormat());for(int i=0;i<count;i++){int rowIndex=columns?0:i;var row=d.getRows().get(Integer.valueOf(rowIndex));if(row==null){row=MoxelFactory.eINSTANCE.createRow();d.getRows().put(rowIndex,row);}var c=MoxelFactory.eINSTANCE.createCell();var t=ContentFactory.eINSTANCE.createLocalString();t.getContent().put("#",i==0?"HEADER":"X");c.setText(t);row.getCells().put(columns?i:0,c);}return d;}
     @Test public void repeatedRowInsertionWithStableHeaderIsStructuralConflict(){var b=repeated(false,3);var m=repeated(false,3);var o=repeated(false,4);var f=MoxelFactory.eINSTANCE.createFormat();f.setWidth(42);m.getFormats().add(f);m.getRows().get(Integer.valueOf(2)).setFormatIndex(1);var a=run(b,m,o,null);assertEquals("/structure",a.differences().get(0).path());assertEquals(1,a.unresolved());assertEquals(3,a.result().getRows().size());}
     @Test public void repeatedColumnInsertionWithStableHeaderIsStructuralConflict(){var b=repeated(true,3);var m=repeated(true,3);var o=repeated(true,4);var f=MoxelFactory.eINSTANCE.createFormat();f.setWidth(42);m.getFormats().add(f);m.getRows().get(Integer.valueOf(0)).getCells().get(Integer.valueOf(2)).setFormatIndex(1);var a=run(b,m,o,null);assertEquals("/structure",a.differences().get(0).path());assertEquals(1,a.unresolved());assertEquals(3,a.result().getRows().get(Integer.valueOf(0)).getCells().size());}

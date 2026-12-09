@@ -12,6 +12,8 @@ import com.google.gson.JsonObject;
 
 /** Deterministic, machine-readable tool execution outcome. */
 public record ToolExecutionResult(boolean error, String code, String message, JsonElement data) {
+    /** Reserved outcome produced by a trusted control tool, outside its result data. */
+    public static final String RETURN_CONTROL = "RETURN_CONTROL";
     public ToolExecutionResult {
         code = requireText(code, "code"); //$NON-NLS-1$
         message = requireText(message, "message"); //$NON-NLS-1$
@@ -33,6 +35,18 @@ public record ToolExecutionResult(boolean error, String code, String message, Js
 
     public static ToolExecutionResult failure(String code, String message, JsonElement data) {
         return new ToolExecutionResult(true, code, message, data);
+    }
+
+    public static ToolExecutionResult handoff(String message, JsonElement data) {
+        return new ToolExecutionResult(false, RETURN_CONTROL, message, data);
+    }
+
+    public static ToolExecutionResult handoffFailure(String message) {
+        return new ToolExecutionResult(true, RETURN_CONTROL, message, JsonNull.INSTANCE);
+    }
+
+    public boolean returnsControl() {
+        return RETURN_CONTROL.equals(code);
     }
 
     /** Serializes the stable result envelope passed back to a model. */

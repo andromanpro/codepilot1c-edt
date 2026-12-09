@@ -9,6 +9,8 @@ import com.codepilot1c.core.tools.ITool;
 import com.codepilot1c.core.tools.ToolMeta;
 import com.codepilot1c.core.tools.ToolParameters;
 import com.codepilot1c.core.tools.ToolResult;
+import com.codepilot1c.core.tools.ToolExecutionContext;
+import com.codepilot1c.runtime.agent.CancellationToken;
 import com.codepilot1c.core.tools.workspace.EdtLaunchAppTool;
 import com.codepilot1c.core.tools.workspace.EdtUpdateInfobaseTool;
 
@@ -54,9 +56,22 @@ public class EdtDiagnosticsTool extends AbstractTool {
                   "type": "string",
                   "description": "EDT project name. REQUIRED for command=update_infobase or launch_app. Also accepted as an alias for project in metadata_smoke / trace_export."
                 },
-                "full_reload": {"type":"boolean","description":"update_infobase: use native full reloadInfobase instead of incremental update; mandatory after DT restore"},
+                "full_reload": {"type":"boolean","description":"update_infobase: legacy full reload, default false. Guarded main-only delivery requires explicit false and a prepared base."},
                 "async": {"type":"boolean","description":"update_infobase: return job_id and poll edt_operation_status"},
                 "keep_connected": {"type":"boolean","description":"update_infobase: keep project/application connected (default true)"},
+                "expected_target_binding": {"type":"string","pattern":"^[a-f0-9]{64}$","description":"update_infobase: require the approved native target and guarded synchronous main-only incremental delivery"},
+                "expected_generation_id": {"type":"string","minLength":1,"maxLength":4096,"description":"update_infobase: approved database generation checkpoint for guarded main-only delivery"},
+                "allow_conflict_override": {"type":"boolean","description":"update_infobase: must be false with expected_target_binding; legacy calls retain their existing conflict policy"},
+                "expected_metadata": {
+                  "type": "object",
+                  "description": "Optional 1–32 distinct top-level FQNs to verify in the stored database configuration after update_infobase.",
+                  "properties": {
+                    "present": {"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string"}},
+                    "absent": {"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string"}}
+                  },
+                  "minProperties": 1,
+                  "additionalProperties": false
+                },
                 "tool_result": {
                   "type": "object",
                   "description": "Structured tool result/error payload. REQUIRED for command=analyze_error."
@@ -115,6 +130,12 @@ public class EdtDiagnosticsTool extends AbstractTool {
 
     @Override
     protected CompletableFuture<ToolResult> doExecute(ToolParameters params) {
+        return doExecute(params, ToolExecutionContext.unscoped(), CancellationToken.none());
+    }
+
+    @Override
+    protected CompletableFuture<ToolResult> doExecute(ToolParameters params, ToolExecutionContext context,
+            CancellationToken cancellation) {
         Map<String, Object> p = params.getRaw();
         String command = p.get("command") != null ? String.valueOf(p.get("command")) : null; //$NON-NLS-1$
         if (command == null || !ALL_COMMANDS.contains(command)) {
@@ -152,6 +173,9 @@ public class EdtDiagnosticsTool extends AbstractTool {
         }
 
         // Forward parameters (with project alias applied) to the delegate tool
+        if ("update_infobase".equals(command) && aliased.containsKey("expected_target_binding")) {
+            return delegate.execute(aliased, context, cancellation);
+        }
         return delegate.execute(aliased);
     }
 }

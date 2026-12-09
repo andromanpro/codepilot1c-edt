@@ -51,6 +51,14 @@ public class EdtRuntimeGateway {
         return service;
     }
 
+    public com.e1c.g5.dt.applications.IApplicationManager getApplicationManager() {
+        var manager = requirePlugin().getApplicationManager();
+        if (manager == null) {
+            throw serviceUnavailable("IApplicationManager");
+        }
+        return manager;
+    }
+
     public IStandaloneServerService getStandaloneServerService() {
         VibeCorePlugin plugin = requirePlugin();
         IStandaloneServerService service = plugin.getStandaloneServerService();
@@ -76,6 +84,41 @@ public class EdtRuntimeGateway {
             throw serviceUnavailable("IInfobaseSynchronizationManager"); //$NON-NLS-1$
         }
         return service;
+    }
+
+    /** Select the native provider so an extension reload cannot be expanded by a wrapper. */
+    public SynchronizationLease acquireNativeInfobaseSynchronizationManager() throws Exception {
+        return acquireNativeService("com._1c.g5.v8.dt.platform.services.core.infobases.sync.IInfobaseSynchronizationManager");
+    }
+
+    public SynchronizationLease acquireNativeSynchronizationStateManager() throws Exception {
+        return acquireNativeService("com._1c.g5.v8.dt.platform.services.core.infobases.sync.v2.IInfobaseSynchronizationStateManager");
+    }
+
+    private SynchronizationLease acquireNativeService(String name) throws Exception {
+        VibeCorePlugin plugin = requirePlugin();
+        BundleContext context = plugin.getBundle() == null ? null : plugin.getBundle().getBundleContext();
+        if (context == null) throw serviceUnavailable("BundleContext");
+        ServiceReference<?>[] references = context.getServiceReferences(name, null);
+        if (references != null) {
+            for (ServiceReference<?> reference : references) {
+                if (isNativeSynchronizationProvider(reference)) {
+                    Object service = context.getService(reference);
+                    if (service != null) return new SynchronizationLease(context, reference, service);
+                }
+            }
+        }
+        throw serviceUnavailable("Native " + name);
+    }
+
+    static boolean isNativeSynchronizationProvider(ServiceReference<?> reference) {
+        return reference != null && reference.getBundle() != null
+                && "com._1c.g5.v8.dt.platform.services.core".equals(reference.getBundle().getSymbolicName());
+    }
+
+    public record SynchronizationLease(BundleContext context, ServiceReference<?> reference,
+            Object service) implements AutoCloseable {
+        @Override public void close() { context.ungetService(reference); }
     }
 
     public IRuntimeComponentManager getRuntimeComponentManager() {

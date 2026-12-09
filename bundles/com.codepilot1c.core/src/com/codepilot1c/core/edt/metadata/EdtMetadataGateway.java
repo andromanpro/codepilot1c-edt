@@ -3,9 +3,17 @@ package com.codepilot1c.core.edt.metadata;
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IWorkspace;
 import org.eclipse.core.resources.ResourcesPlugin;
+import org.eclipse.core.runtime.Platform;
+import org.eclipse.emf.ecore.EClass;
+import org.eclipse.emf.ecore.EObject;
+import org.osgi.framework.Bundle;
+import org.osgi.framework.BundleException;
+import org.osgi.framework.InvalidSyntaxException;
 
 import com._1c.g5.v8.bm.integration.IBmPlatformGlobalEditingContext;
 import com._1c.g5.v8.dt.bm.xtext.BmAwareResourceSetProvider;
+import com._1c.g5.v8.dt.core.filesystem.IQualifiedNameFilePathConverter;
+import com._1c.g5.v8.dt.core.model.IModelObjectFactory;
 import com._1c.g5.v8.dt.core.naming.ITopObjectFqnGenerator;
 import com._1c.g5.v8.dt.core.platform.IBmModelManager;
 import com._1c.g5.v8.dt.core.platform.IConfigurationProvider;
@@ -13,9 +21,11 @@ import com._1c.g5.v8.dt.core.platform.IDerivedDataManagerProvider;
 import com._1c.g5.v8.dt.core.platform.IDtProjectManager;
 import com._1c.g5.v8.dt.core.platform.IExternalObjectProjectManager;
 import com._1c.g5.v8.dt.core.platform.IExtensionProjectManager;
+import com._1c.g5.v8.dt.core.platform.IResourceLookup;
 import com._1c.g5.v8.dt.core.platform.IV8Project;
 import com._1c.g5.v8.dt.core.platform.IV8ProjectManager;
 import com._1c.g5.v8.dt.form.service.FormItemInformationService;
+import com._1c.g5.v8.dt.form.service.item.IFormItemManagementService;
 import com._1c.g5.v8.dt.md.extension.IMdAdoptedPropertyAccess;
 import com._1c.g5.v8.dt.md.extension.adopt.IModelObjectAdopter;
 import com._1c.g5.v8.dt.platform.version.Version;
@@ -132,6 +142,18 @@ public class EdtMetadataGateway {
         return service;
     }
 
+    public IQualifiedNameFilePathConverter getQualifiedNameFilePathConverter() {
+        Object injector = EdtPluginInjectorLocator.pluginInjector(
+                "com._1c.g5.v8.dt.core", "com._1c.g5.v8.dt.internal.core.V8CorePlugin"); //$NON-NLS-1$ //$NON-NLS-2$
+        return EdtPluginInjectorLocator.service(injector, IQualifiedNameFilePathConverter.class);
+    }
+
+    IResourceLookup getResourceLookup() {
+        Object injector = EdtPluginInjectorLocator.pluginInjector(
+                "com._1c.g5.v8.dt.core", "com._1c.g5.v8.dt.internal.core.V8CorePlugin"); //$NON-NLS-1$ //$NON-NLS-2$
+        return EdtPluginInjectorLocator.service(injector, IResourceLookup.class);
+    }
+
     public BmAwareResourceSetProvider getResourceSetProvider() {
         VibeCorePlugin plugin = requirePlugin();
         BmAwareResourceSetProvider service = plugin.getResourceSetProvider();
@@ -161,6 +183,47 @@ public class EdtMetadataGateway {
                     EdtPluginInjectorLocator.service(injector, FormItemInformationService.class);
             formItemInformationServiceCache = new FormItemInformationServiceCache(injector, service);
             return service;
+        }
+    }
+
+    IFormItemManagementService getFormItemManagementService() {
+        try {
+            return EdtPluginInjectorLocator.service(
+                    EdtPluginInjectorLocator.formInjector(), IFormItemManagementService.class);
+        } catch (MetadataOperationException failure) {
+            throw new MetadataOperationException(MetadataOperationCode.EDT_SERVICE_UNAVAILABLE,
+                    "Native EDT form item service is unavailable; no manual fallback was applied", false, failure);
+        }
+    }
+
+    <T extends EObject> T createFormModelObject(EClass type, EObject owner, Version version) {
+        Bundle bundle = Platform.getBundle("com._1c.g5.v8.dt.form");
+        if (bundle == null) {
+            throw serviceUnavailable("EDT form bundle");
+        }
+        try {
+            if (bundle.getState() != Bundle.ACTIVE) {
+                bundle.start(Bundle.START_TRANSIENT);
+            }
+            var context = bundle.getBundleContext();
+            var references = context.getServiceReferences(IModelObjectFactory.class,
+                    "(service.name=FormModelObjectFactory)");
+            if (references.isEmpty()) {
+                throw serviceUnavailable("EDT FormModelObjectFactory");
+            }
+            var reference = references.iterator().next();
+            IModelObjectFactory factory = context.getService(reference);
+            try {
+                if (factory == null) {
+                    throw serviceUnavailable("EDT FormModelObjectFactory");
+                }
+                return factory.create(type, owner, version);
+            } finally {
+                context.ungetService(reference);
+            }
+        } catch (BundleException | InvalidSyntaxException failure) {
+            throw new MetadataOperationException(MetadataOperationCode.EDT_SERVICE_UNAVAILABLE,
+                    "Cannot resolve EDT form initialization", false, failure);
         }
     }
 

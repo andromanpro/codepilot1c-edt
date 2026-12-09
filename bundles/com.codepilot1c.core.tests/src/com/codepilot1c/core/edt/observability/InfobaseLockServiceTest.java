@@ -25,7 +25,8 @@ public class InfobaseLockServiceTest {
         Files.createFile(infobase.resolve("1Cv8.1CL")); //$NON-NLS-1$
         RecordingRunner runner = new RecordingRunner();
 
-        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner)
+        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner,
+                new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false))
                 .inspect(infobase.toString());
 
         assertTrue(runner.commands().contains(List.of("lsof", "-nP", //$NON-NLS-1$ //$NON-NLS-2$
@@ -38,19 +39,21 @@ public class InfobaseLockServiceTest {
 
     @Test
     public void connectionStringExtractsFileBasePath() {
+        Path infobase = Path.of("/Volumes/T9/info_base_1c/do27").normalize(); //$NON-NLS-1$
         RecordingRunner runner = new RecordingRunner();
         runner.addStdout("ps -axo pid,ppid,user,command", //$NON-NLS-1$
-                "86152 1 alex /opt/1cv8/8.3.27.2170/1cv8 DESIGNER /F/Volumes/T9/info_base_1c/do27"); //$NON-NLS-1$
-        runner.addStdout("lsof -nP /Volumes/T9/info_base_1c/do27/1Cv8.1CD", //$NON-NLS-1$
+                "86152 1 alex /opt/1cv8/8.3.27.2170/1cv8 DESIGNER /F\"" + infobase + "\""); //$NON-NLS-1$ //$NON-NLS-2$
+        runner.addStdout("lsof -nP " + infobase.resolve("1Cv8.1CD"), //$NON-NLS-1$ //$NON-NLS-2$
                 """
                 COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
-                1cv8    86152 alex   14u   REG   1,4        0  42 /Volumes/T9/info_base_1c/do27/1Cv8.1CD
-                """);
+                1cv8    86152 alex   14u   REG   1,4        0  42 %s
+                """.formatted(infobase.resolve("1Cv8.1CD"))); //$NON-NLS-1$
 
-        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner)
-                .inspect("Srvr=\"localhost\";Ref=\"Demo\";/F/Volumes/T9/info_base_1c/do27"); //$NON-NLS-1$
+        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner,
+                new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false))
+                .inspect("Srvr=\"localhost\";Ref=\"Demo\";/F\"" + infobase + "\""); //$NON-NLS-1$ //$NON-NLS-2$
 
-        assertEquals("/Volumes/T9/info_base_1c/do27", snapshot.normalizedPath()); //$NON-NLS-1$
+        assertEquals(infobase.toString(), snapshot.normalizedPath());
         assertEquals("configuration", snapshot.lockKind()); //$NON-NLS-1$
         assertTrue(snapshot.confidence() > 0.8d);
         assertTrue(snapshot.evidence().stream().anyMatch(line -> line.contains("DESIGNER"))); //$NON-NLS-1$
@@ -58,28 +61,33 @@ public class InfobaseLockServiceTest {
 
     @Test
     public void plainAbsolutePathStartingWithFIsPreserved() {
+        String input = "/Foo/base"; //$NON-NLS-1$
+        Path infobase = Path.of(input).normalize();
         RecordingRunner runner = new RecordingRunner();
 
-        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner)
-                .inspect("/Foo/base"); //$NON-NLS-1$
+        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner,
+                new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false))
+                .inspect(input);
 
-        assertEquals("/Foo/base", snapshot.normalizedPath()); //$NON-NLS-1$
-        assertTrue(runner.commands().contains(List.of("lsof", "-nP", "/Foo/base/1Cv8.1CD"))); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+        assertEquals(infobase.toString(), snapshot.normalizedPath());
+        assertTrue(runner.commands().contains(List.of("lsof", "-nP", infobase.resolve("1Cv8.1CD").toString()))); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
     }
 
     @Test
     public void regularRuntimeProcessIsSessionLock() {
+        Path infobase = Path.of("/tmp/base").normalize(); //$NON-NLS-1$
         RecordingRunner runner = new RecordingRunner();
         runner.addStdout("ps -axo pid,ppid,user,command", //$NON-NLS-1$
-                "86153 1 alex /opt/1cv8/8.3.27.2170/1cv8 ENTERPRISE /F/tmp/base"); //$NON-NLS-1$
-        runner.addStdout("lsof -nP /tmp/base/1Cv8.1CD", //$NON-NLS-1$
+                "86153 1 alex /opt/1cv8/8.3.27.2170/1cv8 ENTERPRISE /F\"" + infobase + "\""); //$NON-NLS-1$ //$NON-NLS-2$
+        runner.addStdout("lsof -nP " + infobase.resolve("1Cv8.1CD"), //$NON-NLS-1$ //$NON-NLS-2$
                 """
                 COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
-                1cv8    86153 alex   14u   REG   1,4        0  42 /tmp/base/1Cv8.1CD
-                """);
+                1cv8    86153 alex   14u   REG   1,4        0  42 %s
+                """.formatted(infobase.resolve("1Cv8.1CD"))); //$NON-NLS-1$
 
-        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner)
-                .inspect("/tmp/base"); //$NON-NLS-1$
+        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner,
+                new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false))
+                .inspect(infobase.toString());
 
         assertEquals("session", snapshot.lockKind()); //$NON-NLS-1$
         assertTrue(snapshot.confidence() > 0.5d);
@@ -87,17 +95,19 @@ public class InfobaseLockServiceTest {
 
     @Test
     public void runtimeProcessWithDesignerPathSegmentIsSessionLock() {
+        Path infobase = Path.of("/tmp/designer/base").normalize(); //$NON-NLS-1$
         RecordingRunner runner = new RecordingRunner();
         runner.addStdout("ps -axo pid,ppid,user,command", //$NON-NLS-1$
-                "86155 1 alex /opt/1cv8/8.3.27.2170/1cv8 ENTERPRISE /F/tmp/designer/base"); //$NON-NLS-1$
-        runner.addStdout("lsof -nP /tmp/designer/base/1Cv8.1CD", //$NON-NLS-1$
+                "86155 1 alex /opt/1cv8/8.3.27.2170/1cv8 ENTERPRISE /F\"" + infobase + "\""); //$NON-NLS-1$ //$NON-NLS-2$
+        runner.addStdout("lsof -nP " + infobase.resolve("1Cv8.1CD"), //$NON-NLS-1$ //$NON-NLS-2$
                 """
                 COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
-                1cv8    86155 alex   14u   REG   1,4        0  42 /tmp/designer/base/1Cv8.1CD
-                """);
+                1cv8    86155 alex   14u   REG   1,4        0  42 %s
+                """.formatted(infobase.resolve("1Cv8.1CD"))); //$NON-NLS-1$
 
-        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner)
-                .inspect("/tmp/designer/base"); //$NON-NLS-1$
+        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner,
+                new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false))
+                .inspect(infobase.toString());
 
         assertEquals("session", snapshot.lockKind()); //$NON-NLS-1$
         assertTrue(snapshot.confidence() > 0.5d);
@@ -105,17 +115,19 @@ public class InfobaseLockServiceTest {
 
     @Test
     public void ibcmdConfigWithoutImportIsSessionLock() {
+        Path infobase = Path.of("/tmp/base").normalize(); //$NON-NLS-1$
         RecordingRunner runner = new RecordingRunner();
         runner.addStdout("ps -axo pid,ppid,user,command", //$NON-NLS-1$
-                "86154 1 alex /opt/1cv8/8.3.27.2170/ibcmd config export --database /tmp/base"); //$NON-NLS-1$
-        runner.addStdout("lsof -nP /tmp/base/1Cv8.1CD", //$NON-NLS-1$
+                "86154 1 alex /opt/1cv8/8.3.27.2170/ibcmd config export --database \"" + infobase + "\""); //$NON-NLS-1$ //$NON-NLS-2$
+        runner.addStdout("lsof -nP " + infobase.resolve("1Cv8.1CD"), //$NON-NLS-1$ //$NON-NLS-2$
                 """
                 COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
-                ibcmd   86154 alex   14u   REG   1,4        0  42 /tmp/base/1Cv8.1CD
-                """);
+                ibcmd   86154 alex   14u   REG   1,4        0  42 %s
+                """.formatted(infobase.resolve("1Cv8.1CD"))); //$NON-NLS-1$
 
-        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner)
-                .inspect("/tmp/base"); //$NON-NLS-1$
+        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner,
+                new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false))
+                .inspect(infobase.toString());
 
         assertEquals("session", snapshot.lockKind()); //$NON-NLS-1$
         assertTrue(snapshot.confidence() > 0.5d);
@@ -125,7 +137,8 @@ public class InfobaseLockServiceTest {
     public void malformedPathReturnsUnknownWithEvidence() {
         RecordingRunner runner = new RecordingRunner();
 
-        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner)
+        InfobaseLockSnapshot snapshot = new InfobaseLockService(new EmptyGateway(), runner,
+                new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false))
                 .inspect("bad\0path"); //$NON-NLS-1$
 
         assertEquals("unknown", snapshot.lockKind()); //$NON-NLS-1$

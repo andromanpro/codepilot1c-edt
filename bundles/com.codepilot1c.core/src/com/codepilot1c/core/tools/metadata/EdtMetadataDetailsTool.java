@@ -33,6 +33,10 @@ public class EdtMetadataDetailsTool extends AbstractTool {
                   "description": "Metadata object FQNs to inspect semantically through EDT, not raw file paths."
                 },
                 "full": {"type": "boolean", "description": "Request extended semantic details for the selected metadata objects."},
+                "compactExchangePlanContent": {
+                  "type": "boolean",
+                  "description": "With full=true, return at most 200 exchange plan content rows per plan. Each row includes the participant, automatic registration and reference status. The summary reports the total and truncation."
+                },
                 "language": {"type": "string", "description": "Preferred language code for rendered details."}
               },
               "required": ["projectName", "objectFqns"]

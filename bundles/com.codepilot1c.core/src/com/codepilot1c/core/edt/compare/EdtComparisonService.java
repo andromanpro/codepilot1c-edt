@@ -124,6 +124,7 @@ public final class EdtComparisonService {
             case "plan" -> plan(args);
             case "result" -> result(args);
             case "apply" -> apply(args);
+            case "checkpoint" -> checkpoint(args);
             default -> throw new IllegalArgumentException("Unknown comparison operation");
         };
     }
@@ -140,6 +141,7 @@ public final class EdtComparisonService {
             IComparisonSession session=ready(e);
             if(action.equals("open_ui") || action.equals("handoff"))return openUi(e,session,a);
             if(action.equals("details"))return task(session,false,(tx,ctx)->details(session,node(session,ctx,a),ctx));
+            if(action.equals("removal_impact"))return removalImpact(e,session,a);
             if(action.equals("tree")) {
                 int offset=number(a,"offset",0),limit=number(a,"limit",100);
                 if(offset<0 || limit<1 || limit>500)throw new IllegalArgumentException("Invalid page (limit 1..500)");
@@ -268,15 +270,14 @@ public final class EdtComparisonService {
         }
     }
     private Map<String,Object> plan(Entry e,IComparisonSession session) throws Exception {
-        List<Map<String,Object>> rows=task(session,false,(tx,ctx)->rows(session,ctx));
+        return task(session,false,(tx,ctx)->plan(e,session,ctx));
+    }
+    private Map<String,Object> plan(Entry e,IComparisonSession session,ComparisonContext ctx) {
+        List<Map<String,Object>> rows=rows(session,ctx);
         var result=new LinkedHashMap<String,Object>();result.put("session_id",e.id);result.put("main_project",e.handle.getMainDescriptor().getProjectName());
         result.put("other_project",e.handle.getOtherDescriptor().getProjectName());result.put("selected",rows.stream().filter(r->Boolean.TRUE.equals(r.get("selected"))).toList());
-        result.put("potential_native_problems",task(session,false,(tx,ctx)->{
-            List<String> problems=new ArrayList<>();
-            for(Long id:session.getPotentialMergeProblemsSourceNodes())for(var problem:session.getPotentialMergeProblemsDescriptions(id,ctx))problems.add(String.valueOf(problem));
-            return problems;
-        }));
-        result.put("review_notes",new TreeMap<>(e.reviewNotes));
+        List<String> problems=new ArrayList<>();for(Long id:session.getPotentialMergeProblemsSourceNodes())for(var problem:session.getPotentialMergeProblemsDescriptions(id,ctx))problems.add(String.valueOf(problem));
+        result.put("potential_native_problems",problems);result.put("review_notes",new TreeMap<>(e.reviewNotes));
         result.put("source_guard",e.sources);result.put("tree_settings_sha256",hash(JSON.toJson(rows)));result.put("plan_sha256",hash(JSON.toJson(result)));
         result.put("note","This is a native merge plan, not proof of business correctness. Apply performs EDT validation; inspect diagnostics and compare again afterwards.");return result;
     }
@@ -289,6 +290,7 @@ public final class EdtComparisonService {
             if(Set.of("reveal_difference","set_highlighting","ui_state","save_ui").contains(action))return SpreadsheetMergeSupport.visual(session,Long.parseLong(required(a,"node_id")),a);
             if(action.equals("open_ui"))return SpreadsheetMergeSupport.open(session,Long.parseLong(required(a,"node_id")));
             if(Set.of("semantic_diff","auto_merge","resolve_conflicts").contains(action)){if(!action.equals("semantic_diff"))assertNoDirtyEditors(e);return SpreadsheetMergeSemantics.execute(session,Long.parseLong(required(a,"node_id")),a);}
+            if(action.equals("merge_mode")){assertNoDirtyEditors(e);return SpreadsheetMergeSemantics.mergeMode(session,Long.parseLong(required(a,"node_id")),a);}
             if(action.equals("reset_result")){assertNoDirtyEditors(e);return SpreadsheetMergeSemantics.reset(session,Long.parseLong(required(a,"node_id")),required(a,"expected_node_sha256"),false);}
             if(action.equals("patch_cells")){assertNoDirtyEditors(e);return SpreadsheetMergeSupport.patch(session,Long.parseLong(required(a,"node_id")),a);}
             if(!Set.of("write","patch").contains(action))throw new IllegalArgumentException("Unknown result action");
@@ -305,6 +307,109 @@ public final class EdtComparisonService {
                 if(!session.setMergeRule(node.bmGetId(),MergeRule.CUSTOM_MERGE,ctx))throw new IllegalStateException("EDT declined custom merge");
                 return details(session,node,ctx);
             });
+        }
+    }
+    private MergeCheckpointStore checkpointStore()throws Exception{return new MergeCheckpointStore(ResourcesPlugin.getWorkspace().getRoot().getLocation().toFile().toPath().resolve(".metadata/.plugins/com.codepilot1c.core/merge-checkpoints"));}
+    private Map<String,Map<String,Object>> checkpointIndex(List<Map<String,Object>> rows){return MergeCheckpointStore.index(rows); }
+    private Map<String,Object> checkpoint(Map<String,Object> a)throws Exception {
+        String action=required(a,"action");var store=checkpointStore();if(action.equals("read"))return store.read(required(a,"checkpoint_id"));
+        Entry e=entry(a);synchronized(e){var session=ready(e);assertNoDirtyEditors(e);var current=plan(e,session);requireHash(required(a,"expected_plan_sha256"),(String)current.get("plan_sha256"));
+            if(!e.sources.equals(sources(e.handle)))throw new IllegalStateException("SOURCE_CHANGED: compare again before checkpoint operations");
+            var rows=task(session,false,(tx,ctx)->rows(session,ctx));var index=checkpointIndex(rows);
+            if(action.equals("save")){
+                var nodes=task(session,false,(tx,ctx)->{var saved=new ArrayList<Map<String,Object>>();for(var row:rows){if(!Boolean.TRUE.equals(row.get("can_merge")))continue;String key=MergeCheckpointStore.nodeKey(row);var node=session.getNode(ctx,Long.parseLong((String)row.get("node_id")));var item=new LinkedHashMap<String,Object>();item.put("key",key);item.put("path",row.get("path"));item.put("rule",node.getMergeSettings().getMergeRule().name());item.put("rule_set_by_user",node.getMergeSettings().isMergeRuleSetByUser());item.put("selected",row.get("selected"));
+                    if(node.getMergeSettings().getMergeRule()==MergeRule.CUSTOM_MERGE){if(!(node.getMergeSettings().getCustomSettings() instanceof TextNodeCustomMergeSettings text))throw new IllegalStateException("Unsupported custom settings in checkpoint");String value=text.getCustomMergeResult();validateText(value);item.put("custom_result",value);}
+                    if(node instanceof SolidResourceComparisonNode sheet&&SpreadsheetMergeBridge.supports(sheet))item.put("spreadsheet_decisions",SpreadsheetMergeSemantics.checkpointChoices(session,node.bmGetId()));saved.add(item);
+                }return saved;});
+                var notes=new TreeMap<String,String>();for(var row:rows)if(e.reviewNotes.containsKey((String)row.get("node_id")))notes.put(MergeCheckpointStore.nodeKey(row),e.reviewNotes.get((String)row.get("node_id")));
+                requireHash((String)current.get("plan_sha256"),(String)plan(e,session).get("plan_sha256"));var doc=new LinkedHashMap<String,Object>();doc.put("main_project",e.handle.getMainDescriptor().getProjectName());doc.put("other_project",e.handle.getOtherDescriptor().getProjectName());doc.put("ancestor_project",e.handle.isThreeWay()?e.handle.getCommonAncestorDescriptor().getProjectName():null);doc.put("source_guard",e.sources);doc.put("nodes",nodes);doc.put("node_count",nodes.size());doc.put("review_notes",notes);return store.save(doc);
+            }
+            if(!action.equals("restore"))throw new IllegalArgumentException("Unknown checkpoint action");if(!Boolean.TRUE.equals(a.get("replace_plan")))throw new IllegalArgumentException("restore requires replace_plan=true; existing plan decisions will be replaced");
+            var doc=store.load(required(a,"checkpoint_id"),required(a,"expected_checkpoint_sha256"));
+            if(!Objects.equals(doc.get("source_guard"),e.sources)||!Objects.equals(doc.get("main_project"),e.handle.getMainDescriptor().getProjectName())||!Objects.equals(doc.get("other_project"),e.handle.getOtherDescriptor().getProjectName())||!Objects.equals(doc.get("ancestor_project"),e.handle.isThreeWay()?e.handle.getCommonAncestorDescriptor().getProjectName():null))throw new IllegalStateException("Checkpoint sources or direction differ; restore refused");
+            @SuppressWarnings("unchecked")
+            var saved = (List<Map<String,Object>>) doc.get("nodes");
+            var ids = new HashSet<String>();
+            for (var item : saved) {
+                String key = (String) item.get("key");
+                var currentNode = index.get(key);
+                if (!ids.add(key) || currentNode == null || !Boolean.TRUE.equals(currentNode.get("can_merge"))) {
+                    throw new IllegalStateException("Checkpoint node unavailable or ambiguous");
+                }
+                MergeRule.valueOf((String) item.get("rule"));
+                var available = (List<?>) currentNode.get("available_rules");
+                if (Boolean.TRUE.equals(item.get("rule_set_by_user")) && !available.contains(item.get("rule"))) {
+                    throw new IllegalStateException("Native rule no longer available for " + item.get("path"));
+                }
+            }
+            var currentKeys=new HashSet<String>();for(var row:rows)if(Boolean.TRUE.equals(row.get("can_merge")))currentKeys.add(MergeCheckpointStore.nodeKey(row));if(!ids.equals(currentKeys))throw new IllegalStateException("Comparison tree/scope differs; restore refused");
+            @SuppressWarnings("unchecked") var notes=(Map<String,String>)doc.get("review_notes");if(!index.keySet().containsAll(notes.keySet()))throw new IllegalStateException("Checkpoint review note target unavailable");
+            // Validate every custom document before any native plan write.
+            task(session,false,(tx,ctx)->{for(var item:saved)if(item.containsKey("custom_result")){String text=(String)item.get("custom_result");validateText(text);var node=session.getNode(ctx,Long.parseLong((String)index.get(item.get("key")).get("node_id")));if(node instanceof SolidResourceComparisonNode sheet&&SpreadsheetMergeBridge.supports(sheet))SpreadsheetMergeCodec.load(text,session.getDataSource(ComparisonSide.MAIN).getDtProject(),org.eclipse.emf.common.util.URI.createURI("memory:/checkpoint.mxlx"));else if(!(node instanceof BslModuleComparisonNode||node instanceof BslModuleSectionComparisonNode))throw new IllegalStateException("Unsupported custom node type");}return null;});
+            assertNoDirtyEditors(e);
+            task(session, true, (tx, ctx) -> {
+                if (SpreadsheetMergeBridge.dirty(session)) {
+                    throw new IllegalStateException("Unsaved spreadsheet editor blocks checkpoint restore");
+                }
+                requireHash(required(a, "expected_plan_sha256"), (String) plan(e, session, ctx).get("plan_sha256"));
+                for (var item : saved) {
+                    var node = session.getNode(ctx, Long.parseLong((String) index.get(item.get("key")).get("node_id")));
+                    if (item.get("custom_result") instanceof String content) {
+                        var custom = CompareFactory.eINSTANCE.createTextNodeCustomMergeSettings();
+                        custom.setCustomMergeResult(content);
+                        session.setCustomMergeSettings(node.bmGetId(), custom, ctx);
+                    }
+                    restoreCheckpointRule(session, ctx, node, item);
+                    if (item.get("custom_result") instanceof String content
+                            && node instanceof SolidResourceComparisonNode sheet && SpreadsheetMergeBridge.supports(sheet)) {
+                        SpreadsheetMergeBridge.remember(session, sheet, content);
+                    }
+                }
+                return null;
+            });
+            for (int i = saved.size() - 1; i >= 0; i--) {
+                var item = saved.get(i);
+                long id = Long.parseLong((String) index.get(item.get("key")).get("node_id"));
+                if (item.get("spreadsheet_decisions") instanceof Map<?,?> decisions) {
+                    var copy = new TreeMap<String,String>();
+                    decisions.forEach((key, value) -> copy.put((String) key, (String) value));
+                    SpreadsheetMergeSemantics.replaceChoices(session, id, copy);
+                }
+                boolean selected = Boolean.TRUE.equals(item.get("selected"));
+                // Selecting a node also marks its merge rule as explicitly set.
+                // Restore descendants first and leave matching selection flags alone.
+                if (session.getNode(id).getMergeSettings().isMustBeMerged() != selected) {
+                    session.setMustBeMerged(id, selected, false);
+                }
+            }
+            e.reviewNotes.clear();notes.forEach((key,value)->e.reviewNotes.put((String)index.get(key).get("node_id"),value));
+            boolean customVerified=task(session,false,(tx,ctx)->{for(var item:saved)if(item.containsKey("custom_result")){var node=session.getNode(ctx,Long.parseLong((String)index.get(item.get("key")).get("node_id")));if(!(node.getMergeSettings().getCustomSettings() instanceof TextNodeCustomMergeSettings text)||!Objects.equals(item.get("custom_result"),text.getCustomMergeResult()))return false;}return true;});
+            var after = checkpointIndex(task(session, false, (tx, ctx) -> rows(session, ctx)));
+            boolean verified = customVerified && saved.stream().allMatch(item -> {
+                var restored = after.get(item.get("key"));
+                return restored != null
+                        && Objects.equals(MergeRule.valueOf((String) item.get("rule")).toString(), restored.get("merge_rule"))
+                        && Objects.equals(item.get("selected"), restored.get("selected"))
+                        && (!item.containsKey("rule_set_by_user")
+                                || Objects.equals(item.get("rule_set_by_user"), restored.get("rule_set_by_user")));
+            });
+            return Map.of("session_id",e.id,"checkpoint_id",doc.get("checkpoint_id"),"restored",verified,"partial_restore",!verified,"restored_nodes",saved.size(),"review_notes",notes.size(),"plan_sha256",plan(e,session).get("plan_sha256"),"source_projects_changed",false);
+        }
+    }
+
+    private static void restoreCheckpointRule(IComparisonSession session, ComparisonContext context,
+            ComparisonNode node, Map<String,Object> saved) {
+        var settings = node.getMergeSettings();
+        var rule = MergeRule.valueOf((String) saved.get("rule"));
+        Object explicit = saved.get("rule_set_by_user");
+        // EDT recalculates inherited rules from the restored descendants.
+        if (Boolean.FALSE.equals(explicit)) return;
+        if (settings.getMergeRule() == rule && (explicit == null || settings.isMergeRuleSetByUser())) return;
+        // Older checkpoints recorded effective rules only. A derived rule may
+        // temporarily be unavailable, in which case the final comparison verifies it.
+        if (explicit == null && !settings.getAvailableMergeRules().contains(rule)) return;
+        if (!session.setMergeRule(node.bmGetId(), rule, context)) {
+            throw new IllegalStateException("Native rule restore declined for " + saved.get("path") + ": " + rule);
         }
     }
     private Object apply(Map<String,Object> a) throws Exception {
@@ -345,6 +450,43 @@ public final class EdtComparisonService {
         }
         return rows;
     }
+
+    private Map<String,Object> removalImpact(Entry entry,IComparisonSession session,Map<String,Object> args) throws Exception {
+        int offset=number(args,"offset",0), limit=number(args,"limit",100);
+        if(offset<0 || limit<1 || limit>500)throw new IllegalArgumentException("Invalid page (limit 1..500)");
+        assertNoDirtyEditors(entry);
+        if(!sources(entry.handle).equals(entry.sources))throw new IllegalStateException("SOURCE_CHANGED: start a fresh comparison");
+        List<Map<String,String>> removals=task(session,false,(tx,ctx)->{
+            var found=new ArrayList<Map<String,String>>();
+            var pending=new ArrayDeque<ComparisonNode>();
+            var seen=new HashSet<Long>();
+            pending.add(session.getRootNode());
+            while(!pending.isEmpty()) {
+                var node=session.getNode(ctx,pending.remove().bmGetId());
+                if(!seen.add(node.bmGetId()))continue;
+                if(seen.size()>MAX_NODES)throw new IllegalStateException("Comparison tree exceeds safe page traversal limit");
+                pending.addAll(node.getChildren());
+                if(!isRemovalCandidate(node))continue;
+                var compared=session.getComparedObjects(node,ctx);
+                Object baseline=compared==null?null:compared.getComparedObject(ComparisonSide.MAIN);
+                if(baseline instanceof com._1c.g5.v8.dt.metadata.mdclass.MdObject metadata) {
+                    found.add(Map.of("node_id",Long.toString(node.bmGetId()),"path",describeNode(session,node,ctx),
+                            "kind",metadata.eClass().getName(),"name",metadata.getName()));
+                }
+            }
+            return found;
+        });
+        return Map.of("session_id",entry.id,"baseline_project",entry.handle.getMainDescriptor().getProjectName(),
+                "candidate_project",entry.handle.getOtherDescriptor().getProjectName(),"source_guard",entry.sources,
+                "scope","current_native_comparison","total",removals.size(),"offset",offset,
+                "has_more",offset+(long)limit<removals.size(),"removed_metadata",removals.stream().skip(offset).limit(limit).toList());
+    }
+
+    static boolean isRemovalCandidate(ComparisonNode node) {
+        return (node instanceof TopComparisonNode || node instanceof ContainmentCollectionElementComparisonNode
+                || node instanceof SingleContainmentFeatureComparisonNode)
+                && node.isOneSideNode() && node.getNodeSide()==ComparisonSide.MAIN;
+    }
     static String describeNode(IComparisonSession session,ComparisonNode node,ComparisonContext context) {
         if((node instanceof FeatureComparisonNode || node instanceof CollectionElementComparisonNode)
                 && session.getRelatedFeature(node)==null) {
@@ -369,6 +511,7 @@ public final class EdtComparisonService {
         if(n instanceof BslModuleSectionComparisonNode method){r.put("main_name",method.getMainName());r.put("other_name",method.getOtherName());r.put("section_type",String.valueOf(method.getSectionType()));}
         if(ms!=null) {
             r.put("merge_settings_sha256",settingsFingerprint(ms));
+            r.put("rule_set_by_user",ms.isMergeRuleSetByUser());
             r.put("order_side",ms.getOrderRule()==null?null:String.valueOf(ms.getOrderRule().getOrderSide()));
             r.put("order_set_by_user",ms.getOrderRule()!=null && ms.getOrderRule().isOrderSetByUser());
         }

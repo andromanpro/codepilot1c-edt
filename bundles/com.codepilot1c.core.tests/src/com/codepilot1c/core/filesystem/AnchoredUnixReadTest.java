@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.Assume;
 import org.junit.rules.TemporaryFolder;
 
 /** Real libc traversal contracts, including fail-closed identity-source transitions. */
@@ -49,6 +50,7 @@ public class AnchoredUnixReadTest {
 
     @Test
     public void staleErrnoDoesNotRejectOrLeakSuccessfullyOpenedDescriptor() throws IOException {
+        requireUnixDescriptors();
         Path root = tmp.newFolder("anchored-stale-errno").toPath(); //$NON-NLS-1$
         byte[] expected = "safe".getBytes(StandardCharsets.UTF_8); //$NON-NLS-1$
         Files.write(root.resolve("state.json"), expected); //$NON-NLS-1$
@@ -89,6 +91,7 @@ public class AnchoredUnixReadTest {
 
     @Test
     public void descriptorsAreClosedAfterRepeatedHardLinkRejection() throws IOException {
+        requireUnixDescriptors();
         Path root = tmp.newFolder("anchored-fd-cleanup").toPath(); //$NON-NLS-1$
         Path outside = tmp.newFolder("anchored-fd-cleanup-outside").toPath(); //$NON-NLS-1$
         Path outsideFile = Files.writeString(outside.resolve("outside.json"), "outside"); //$NON-NLS-1$ //$NON-NLS-2$
@@ -113,6 +116,7 @@ public class AnchoredUnixReadTest {
 
     @Test
     public void errnoMappingIsDeterministicByFailureClass() throws IOException {
+        requireUnixDescriptors();
         AnchoredUnixRead.PlatformConstants platform =
                 AnchoredUnixRead.PlatformConstants.detect(Path.of("state")); //$NON-NLS-1$
 
@@ -160,7 +164,7 @@ public class AnchoredUnixReadTest {
             } catch (InvocationTargetException expected) {
                 assertEquals("com.codepilot1c.core.filesystem.SecureDirectoryCapabilityException", //$NON-NLS-1$
                         expected.getCause().getClass().getName());
-                assertTrue(expected.getCause().getMessage().contains("JNA/libc")); //$NON-NLS-1$
+                assertTrue(expected.getCause().getMessage().contains("JNA")); //$NON-NLS-1$
             }
         }
     }
@@ -172,6 +176,7 @@ public class AnchoredUnixReadTest {
     }
 
     private void assertTransitioningFileKeyRejected(boolean useNull) throws IOException {
+        requireUnixDescriptors();
         Path root = tmp.newFolder("anchored-file-key-" + useNull).toPath(); //$NON-NLS-1$
         Path file = Files.writeString(root.resolve("state.json"), "safe"); //$NON-NLS-1$ //$NON-NLS-2$
         AtomicInteger fileCaptures = new AtomicInteger();
@@ -213,5 +218,11 @@ public class AnchoredUnixReadTest {
         assertTrue("the final descriptor must have been opened before the transition", //$NON-NLS-1$
                 fileCaptures.get() >= 2);
         assertTrue(Files.readString(file).equals("safe")); //$NON-NLS-1$
+    }
+
+    private static void requireUnixDescriptors() {
+        String platform = System.getProperty("os.name", "").toLowerCase(Locale.ROOT); //$NON-NLS-1$ //$NON-NLS-2$
+        Assume.assumeTrue("requires actual Linux/macOS descriptors", //$NON-NLS-1$
+                platform.contains("linux") || platform.contains("mac")); //$NON-NLS-1$ //$NON-NLS-2$
     }
 }

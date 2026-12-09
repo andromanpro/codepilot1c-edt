@@ -134,7 +134,7 @@ public class McpCliHttpContractTest {
         authRequired.set(true);
         Fixture fixture = new Fixture("");
         assertEquals(ExitCodes.AUTH, fixture.execute("mcp", "health", "--endpoint", endpoint));
-        assertEquals("error[authentication_failed]\n", fixture.out());
+        assertEquals("error[authentication_failed]" + System.lineSeparator(), fixture.out());
 
         fixture.reset("");
         assertEquals(ExitCodes.AUTH, fixture.execute("--output", "json", "mcp", "health", "--endpoint", endpoint));

@@ -78,6 +78,7 @@ public class ToolSurfaceSchemaParityTest {
 
         assertEquals(runtimeRequired, requiredNames(raw));
         assertEquals(runtimeRequired, requiredNames(effective));
+        assertEquals(property(raw, "overwrite").get("enum"), property(effective, "overwrite").get("enum"));
     }
 
     @Test

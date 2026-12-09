@@ -1,0 +1,14 @@
+%%{init: {'theme':'base','themeVariables':{'fontFamily':'DejaVu Sans','fontSize':'18px','lineColor':'#758ac1','textColor':'#eef4ff'}}}%%
+flowchart LR
+    A("Опечатка в перехвате БСП") --> B("Синтаксис<br/>Ошибок нет")
+    A --> C("YAxUnit<br/>17 из 18")
+    A --> D("TestPilot<br/>Команда печати отсутствует")
+    C --> E("Исправили имя")
+    D --> E
+    E --> F("18 из 18 тестов<br/>16 из 16 шагов в клиенте")
+    classDef initial fill:#252d44,stroke:#9bb4eb,color:#ecf2ff,stroke-width:2px
+    classDef warn fill:#503527,stroke:#ffae71,color:#fff2e4,stroke-width:2px
+    classDef success fill:#183f31,stroke:#80e4b5,color:#e5ffef,stroke-width:2px
+    class A,B,E initial
+    class C,D warn
+    class F success

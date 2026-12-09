@@ -72,4 +72,22 @@ public class EdtInstallationDiscoveryTest {
         assertEquals(configured, preferred.home());
         assertEquals("system-property", preferred.source());
     }
+
+    @Test public void preferredChoosesNewestStandardLauncherNumericallyBeforePath() {
+        FakeHostSystem host = new FakeHostSystem();
+        String root = "/opt/1C/1CE/components";
+        String patched = root + "/1c-edt-2026.2.12";
+        String older = root + "/1c-edt-2026.2.9";
+        String pathEntry = "/early/1c-edt-2026.3.1";
+        host.environment.put("PATH", pathEntry);
+        host.directory(root, older, patched);
+        for (String candidate : List.of(older, patched, pathEntry)) {
+            host.directory(candidate);
+            host.file(candidate + "/1cedt");
+        }
+
+        EdtInstallation selected = new EdtInstallationDiscovery(host).preferred().orElseThrow();
+        assertEquals(patched, selected.home());
+        assertEquals("standard", selected.source());
+    }
 }

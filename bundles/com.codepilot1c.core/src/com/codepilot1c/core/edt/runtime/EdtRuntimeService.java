@@ -4,6 +4,7 @@ import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.file.Path;
 import java.util.List;
 
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAccessManager;
@@ -11,6 +12,9 @@ import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAccessSettings
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAssociation;
 import com._1c.g5.v8.dt.platform.services.core.infobases.IInfobaseAssociationManager;
 import com._1c.g5.v8.dt.platform.services.core.infobases.InfobaseAccessType;
+import com._1c.g5.v8.dt.platform.services.core.infobases.sync.InfobaseConflictResolution;
+import com._1c.g5.v8.dt.platform.services.core.infobases.sync.InfobaseConflictResolutionResult;
+import com.codepilot1c.core.edt.infobase.NativeUpdateInteraction;
 import com._1c.g5.v8.dt.platform.services.core.runtimes.environments.IResolvableRuntimeInstallation;
 import com._1c.g5.v8.dt.platform.services.core.runtimes.environments.IResolvableRuntimeInstallationManager;
 import com._1c.g5.v8.dt.platform.services.core.runtimes.environments.MatchingRuntimeNotFound;
@@ -36,6 +40,13 @@ import org.eclipse.wst.server.core.IModule;
 import org.eclipse.wst.server.core.IServer;
 
 public class EdtRuntimeService {
+    /** A known absent binding, preserving compatibility with IllegalStateException callers. */
+    public static final class UnboundInfobaseException extends IllegalStateException {
+        private static final long serialVersionUID=1L;
+        public UnboundInfobaseException(String message){super(message);}
+    }
+
+    public static final String MAIN_CONFIGURATION_ENGINE = EdtMainConfigurationUpdate.ENGINE;
 
     private static final VibeLogger.CategoryLogger LOG = VibeLogger.forClass(EdtRuntimeService.class);
 
@@ -170,7 +181,7 @@ public class EdtRuntimeService {
         } else {
             message = "Infobase reference not found for project: " + projectName; //$NON-NLS-1$
         }
-        IllegalStateException failure = new IllegalStateException(message);
+        IllegalStateException failure = primaryFailure==null?new UnboundInfobaseException(message):new IllegalStateException(message);
         if (primaryFailure != null) {
             // Preserve the original primary-path exception so diagnostics can trace back to the
             // underlying IInfobaseAssociationManager failure even when fallback also fails.
@@ -284,6 +295,38 @@ public class EdtRuntimeService {
         static WebClientInfo unavailable(String message) {
             return new WebClientInfo(false, message, null, null, false, null, null);
         }
+    }
+
+    public record BoundWebClient(WebClientInfo info, String applicationId, String baseUuid, String binding,
+            InfobaseReference base) { }
+
+    /** Resolves the publication of an explicitly assigned physical infobase. */
+    public BoundWebClient resolveBoundWebClient(String project, String applicationId, String baseUuid,
+            String expectedBinding) throws Exception {
+        java.util.UUID expectedBase = java.util.UUID.fromString(baseUuid);
+        if (!expectedBase.toString().equals(baseUuid)) {
+            throw new IllegalArgumentException("Canonical base_uuid required");
+        }
+        var target = com.codepilot1c.core.edt.observability.StandaloneServerTarget.resolve(gateway, project, applicationId);
+        if (!expectedBase.equals(target.base().getUuid())) {
+            throw new IllegalStateException("The selected standalone application points to a different base_uuid");
+        }
+        var webUrl = target.service().getInfobaseUrl(target.module());
+        if (webUrl == null || !webUrl.isAbsolute() || webUrl.getHost() == null
+                || !java.util.Set.of("http", "https").contains(webUrl.getScheme())
+                || webUrl.getUserInfo() != null || webUrl.getFragment() != null) {
+            throw new IllegalStateException("A standalone HTTP(S) publication URL is required");
+        }
+        String binding = com.codepilot1c.core.edt.infobase.InfobasePaths.fingerprintHash(java.util.Map.of(
+                "server_binding", target.binding(), "web_client_url", webUrl.toString()));
+        if (expectedBinding != null && !expectedBinding.equals(binding)) {
+            throw new IllegalStateException("The standalone web publication binding changed");
+        }
+        var server = target.server();
+        var info = new WebClientInfo(true, "", webUrl.toString(),
+                standaloneUrlString(() -> target.service().getDesignerUrl(target.module())),
+                isServerRunning(server), serverStateName(server), safeServerName(server));
+        return new BoundWebClient(info, target.applicationId(), baseUuid, binding, target.base());
     }
 
     /**
@@ -483,6 +526,26 @@ public class EdtRuntimeService {
                                                                   boolean clearStepsCache, File logFile,
                                                                   String versionMask,
                                                                   AccessSettings explicitAccessSettings) {
+        return buildTestManagerCommand(projectName, epfPath, vaParamsPath, workspaceRoot, showMainForm,
+                quietInstall, clearStepsCache, logFile, versionMask, explicitAccessSettings, true);
+    }
+
+    /**
+     * @param applyFeaturePlayerStartupOption when {@code false}, no {@code /C StartFeaturePlayer;...}
+     *        option is added and the caller is expected to set its own startup option. The platform
+     *        builder APPENDS startup options rather than replacing them, so a caller that needs a
+     *        different {@code /C} (YAxUnit uses {@code /C RunUnitTests=<config.json>}) must suppress
+     *        the Vanessa one — otherwise the command carries two {@code /C} parameters, only the
+     *        first is honoured by the platform, and the client silently starts Vanessa FeaturePlayer
+     *        instead of running the tests (empty yaxunit.log, no junit.xml).
+     */
+    public RuntimeExecutionCommandBuilder buildTestManagerCommand(String projectName, File epfPath,
+                                                                  File vaParamsPath, File workspaceRoot,
+                                                                  boolean showMainForm, boolean quietInstall,
+                                                                  boolean clearStepsCache, File logFile,
+                                                                  String versionMask,
+                                                                  AccessSettings explicitAccessSettings,
+                                                                  boolean applyFeaturePlayerStartupOption) {
         InfobaseReference infobase = resolveDefaultInfobase(projectName);
         ThickClientInfo info = resolveThickClientInfo(infobase, versionMask);
         File clientFile = info.component().getFile();
@@ -502,8 +565,10 @@ public class EdtRuntimeService {
         if (epfPath != null) {
             builder.execute(epfPath.getAbsolutePath());
         }
-        builder.startupOption(buildStartupOption(vaParamsPath, workspaceRoot, showMainForm, quietInstall,
-                clearStepsCache));
+        if (applyFeaturePlayerStartupOption) {
+            builder.startupOption(buildStartupOption(vaParamsPath, workspaceRoot, showMainForm, quietInstall,
+                    clearStepsCache));
+        }
         builder.disableStartupDialogs();
         builder.disableStartupMessages();
         if (logFile != null) {
@@ -617,6 +682,21 @@ public class EdtRuntimeService {
         return updateInfobase(projectName, true, new NullProgressMonitor());
     }
 
+    /** Updates the explicitly resolved test infobase through the existing Bridge workflow. */
+    public boolean updateInfobase(String projectName, InfobaseReference infobase, boolean keepConnected,
+            IProgressMonitor monitor) throws Exception {
+        return updateBoundInfobase(projectName, infobase, keepConnected, monitor, false);
+    }
+
+    public boolean updateBoundInfobase(String projectName, InfobaseReference infobase, boolean keepConnected,
+            IProgressMonitor monitor, boolean fullReload) throws Exception {
+        IProject project = gateway.resolveProject(projectName);
+        if (project == null || !project.exists()) {
+            throw new IllegalStateException("EDT project not found: " + projectName);
+        }
+        return updateInfobase(project, infobase, keepConnected, monitor, fullReload);
+    }
+
     public boolean updateInfobase(String projectName, boolean keepConnected, IProgressMonitor monitor)
             throws Exception {
         return updateInfobase(projectName, keepConnected, monitor, false);
@@ -635,18 +715,71 @@ public class EdtRuntimeService {
     /** Explicit-reference variant never redirects a provisioning operation to another default base. */
     public boolean updateInfobase(IProject project, InfobaseReference infobase, boolean keepConnected,
             IProgressMonitor monitor, boolean fullReload) throws Exception {
-        try (var operation = new com.codepilot1c.core.edt.infobase.InfobaseWorkflow(
-                com.codepilot1c.core.edt.infobase.InfobaseWorkflow.resourceKeys(project == null ? null : project.getName(), infobase), p -> {})) {
+        return updateInfobase(project, infobase, keepConnected, monitor, fullReload, true);
+    }
+
+    /** Captured native target for a guarded main-configuration update. */
+    public record ConfigurationUpdateTarget(IProject project, InfobaseReference infobase,
+            String binding, java.util.UUID infobaseUuid, Path projectPath) { }
+
+    public ConfigurationUpdateTarget prepareConfigurationUpdate(String projectName, InfobaseReference infobase,
+            String expectedBinding) throws Exception {
+        IProject project = gateway.resolveProject(projectName);
+        if (project == null || !java.util.Objects.equals(projectName, project.getName())
+                || !project.exists() || !project.isOpen() || project.getLocation() == null
+                || infobase == null || infobase.getUuid() == null
+                || expectedBinding == null || !expectedBinding.matches("[a-f0-9]{64}")
+                || !expectedBinding.equals(EdtExtensionUpdateService.binding(infobase))) {
+            throw new EdtToolException(EdtToolErrorCode.INVALID_ARGUMENT, "The approved configuration update target differs");
+        }
+        return new ConfigurationUpdateTarget(project, infobase, expectedBinding, infobase.getUuid(),
+                project.getLocation().toFile().toPath().toRealPath());
+    }
+
+    public boolean updateConfiguration(ConfigurationUpdateTarget target, String expectedGeneration,
+            IProgressMonitor monitor) throws Exception {
+        try (var operation = com.codepilot1c.core.edt.infobase.InfobaseWorkflow.useInfobase(target.project().getName(), target.infobase())) {
+            verifyConfigurationTarget(target);
+            EdtMainConfigurationUpdate.requireGeneration(expectedGeneration, expectedGeneration);
+            if (fullReloadRequired(target.infobase())) {
+                throw new EdtToolException(EdtToolErrorCode.EDT_NOT_READY, "Explicit native preparation is required");
+            }
+            return EdtMainConfigurationUpdate.update(gateway, this, target, expectedGeneration,
+                    monitor == null ? new NullProgressMonitor() : monitor);
+        }
+    }
+
+    void verifyConfigurationTarget(ConfigurationUpdateTarget target) throws Exception {
+        IProject current = gateway.resolveProject(target.project().getName());
+        if (current == null || !current.equals(target.project()) || !current.exists() || !current.isOpen()
+                || current.getLocation() == null
+                || !target.projectPath().equals(current.getLocation().toFile().toPath().toRealPath())
+                || !target.binding().equals(EdtExtensionUpdateService.binding(target.infobase()))
+                || !target.infobaseUuid().equals(target.infobase().getUuid())
+                || !target.binding().equals(EdtExtensionUpdateService.binding(resolveDefaultInfobase(current.getName())))) {
+            throw new EdtToolException(EdtToolErrorCode.INVALID_ARGUMENT, "The approved configuration update target changed");
+        }
+    }
+
+    String configurationGeneration(InfobaseReference base, IResolvableRuntimeInstallation installation,
+            String runtimeVersion, IProgressMonitor monitor) throws Exception {
+        ThickClientInfo info = resolveThickClient(gateway.getRuntimeComponentManager(), installation, base);
+        return EdtDeliveryStateService.generation(this, base, info, runtimeVersion, null, monitor).orElse(null);
+    }
+
+    private boolean updateInfobase(IProject project, InfobaseReference infobase, boolean keepConnected,
+            IProgressMonitor monitor, boolean fullReload, boolean allowConflictOverride) throws Exception {
+        try (var operation = com.codepilot1c.core.edt.infobase.InfobaseWorkflow.useInfobase(project == null ? null : project.getName(), infobase)) {
             fullReload = fullReload || fullReloadRequired(infobase);
             if (fullReload) fullReloadStarted(infobase);
             Object manager = gateway.getInfobaseSynchronizationManager();
             IProgressMonitor usedMonitor = monitor != null ? monitor : new NullProgressMonitor();
-            Object callback = createAutoUpdateCallback(manager.getClass().getClassLoader());
+            Object callback = createAutoUpdateCallback(manager.getClass().getClassLoader(), allowConflictOverride);
             Method updateMethod = findMethod(manager.getClass(), fullReload ? "reloadInfobase" : "updateInfobase", 5);
             if (updateMethod == null) {
                 throw new IllegalStateException("EDT updateInfobase method not found"); //$NON-NLS-1$
             }
-            try {
+            try (var interaction = NativeUpdateInteraction.observe(project == null ? null : project.getName(), infobase)) {
                 Object result = updateMethod.invoke(manager, project, infobase, callback, Boolean.valueOf(keepConnected),
                         usedMonitor);
                 boolean completed = interpretUpdateResult(result);
@@ -662,6 +795,56 @@ public class EdtRuntimeService {
                 throw new IllegalStateException("EDT updateInfobase failed: " + e.getMessage(), e); //$NON-NLS-1$
             }
         }
+    }
+
+    public boolean reloadExtension(IProject extension, InfobaseReference infobase, boolean keepConnected,
+            boolean allowConflictOverride, IProgressMonitor monitor) throws Exception {
+        IProgressMonitor usedMonitor = monitor != null ? monitor : new NullProgressMonitor();
+        try (var operation = com.codepilot1c.core.edt.infobase.InfobaseWorkflow.useInfobase(extension.getName(), infobase);
+                EdtRuntimeGateway.SynchronizationLease lease = gateway.acquireNativeInfobaseSynchronizationManager()) {
+            Object manager = lease.service();
+            Class<?> callbackType = Class.forName(
+                    "com._1c.g5.v8.dt.platform.services.core.infobases.sync.IInfobaseUpdateCallback",
+                    true, manager.getClass().getClassLoader());
+            Object callback = Proxy.newProxyInstance(callbackType.getClassLoader(), new Class<?>[] {callbackType},
+                    (proxy, method, args) -> handleExtensionUpdateCallback(proxy, method, args, allowConflictOverride));
+            return EdtExtensionReloadInvoker.reload(manager, extension, infobase, callback, keepConnected, usedMonitor,
+                    EdtRuntimeService::verifyExtensionReloadStatus);
+        }
+    }
+
+    static void verifyExtensionReloadStatus(org.eclipse.core.runtime.IStatus status) {
+        if (!status.isOK()) {
+            Throwable error = status.getException();
+            String errorType = error == null ? "none" : error.getClass().getName();
+            // Native errors can include credentials. Return only this recognized platform constraint.
+            String compatibilityFailure =
+                    "Режим совместимости расширения конфигурации больше режима совместимости основной конфигурации";
+            boolean compatibilityMismatch = java.util.Objects.toString(status.getMessage(), "")
+                    .contains(compatibilityFailure)
+                    || error != null && java.util.Objects.toString(error.getMessage(), "")
+                            .contains(compatibilityFailure);
+            throw new EdtToolException(EdtToolErrorCode.UPDATE_FAILED,
+                    "EDT extension reload failed [severity=" + status.getSeverity() + ", code=" + status.getCode()
+                    + ", exception=" + errorType + "]"
+                    + (compatibilityMismatch ? ". " + compatibilityFailure : ""));
+        }
+    }
+
+    static Object handleExtensionUpdateCallback(Object proxy, Method method, Object[] args, boolean allowOverride) {
+        if ("resolveInfobaseChanges".equals(method.getName()) || "onInfobaseChanges".equals(method.getName())) {
+            if (!allowOverride) {
+                throw new EdtToolException(EdtToolErrorCode.UPDATE_FAILED,
+                        "The infobase extension has conflicting changes; review them before retrying with allow_conflict_override=true");
+            }
+            Object resolved = invokeConflictOverride(method, args);
+            if (resolved == null || !method.getReturnType().isInstance(resolved)) {
+                throw new EdtToolException(EdtToolErrorCode.UPDATE_FAILED,
+                        "EDT could not resolve the extension conflict; no successful override was reported");
+            }
+            return resolved;
+        }
+        return handleUpdateCallback(proxy, method, args);
     }
 
     protected void fullReloadStarted(InfobaseReference base) throws Exception {
@@ -702,21 +885,48 @@ public class EdtRuntimeService {
         throw new IllegalStateException("Unsupported EDT update result: "+(result==null?"null":result.getClass().getName()));
     }
 
+    // EDT 2026.1 isConnected(project, base) only checks a project container.
+    // A restored workspace can have that container without this base connection.
+    static void ensureDevelopmentConnection(com._1c.g5.v8.dt.platform.services.core.infobases.sync.IInfobaseSynchronizationManager manager,
+            IProject project,InfobaseReference base,IProgressMonitor monitor) throws Exception {
+        if(!"EQUAL".equals(manager.getEqualityState(project,base).name())) {
+            try{manager.connectInfobase(project,base,monitor);}
+            catch(Exception error){
+                // The native strategy checks UUID membership and rejects a duplicate
+                // connection even when that connected base is dirty. Suppress only
+                // that exact SDK guard, never transport/access or generic errors.
+                if(!isNativeAlreadyConnected(error,base))throw error;
+            }
+        }
+    }
+
+    static boolean isNativeAlreadyConnected(Throwable error,InfobaseReference base) {
+        if(base==null||base.getName()==null||base.getName().isBlank())return false;
+        for(Throwable cause=error;cause!=null;cause=cause.getCause()) {
+            if(cause instanceof IllegalArgumentException && ("Infobase "+base.getName()+" is already connected").equals(cause.getMessage()))
+                for(StackTraceElement frame:cause.getStackTrace())if(frame.getClassName().equals("com._1c.g5.v8.dt.internal.platform.services.core.infobases.sync.strategies.AbstractSynchronizationStrategy") && frame.getMethodName().equals("infobaseConnected"))return true;
+        }
+        return false;
+    }
+
     public java.util.Map<String,Object> connectForDevelopment(String projectName,IProgressMonitor monitor) throws Exception {
         IProject project=gateway.resolveProject(projectName);
         InfobaseReference base=resolveDefaultInfobase(projectName);
         var manager=(com._1c.g5.v8.dt.platform.services.core.infobases.sync.IInfobaseSynchronizationManager)gateway.getInfobaseSynchronizationManager();
-        if(!manager.isConnected(project,base)){
-            try{manager.connectInfobase(project,base,monitor);}catch(com._1c.g5.v8.dt.platform.services.core.infobases.sync.InfobaseSynchronizationException error){if(!manager.isConnected(project,base)){throw error;}}
-        }
+        ensureDevelopmentConnection(manager,project,base,monitor);
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
         do {if(monitor.isCanceled()){throw new org.eclipse.core.runtime.OperationCanceledException();}var state=synchronizationState(projectName);if(Boolean.TRUE.equals(state.get("configuration_synchronized"))){return state;}Thread.sleep(200);}while(System.nanoTime()<deadline);
         return synchronizationState(projectName);
     }
 
     public java.util.Map<String,Object> synchronizationState(String projectName) throws Exception {
+        return synchronizationState(projectName, resolveDefaultInfobase(projectName));
+    }
+
+    /** Read the named configuration's native equality against an already selected application. */
+    public java.util.Map<String,Object> synchronizationState(String projectName, InfobaseReference base) throws Exception {
         IProject project=gateway.resolveProject(projectName);if(project==null || !project.exists()){throw new IllegalArgumentException("EDT project not found: "+projectName);}
-        InfobaseReference base=resolveDefaultInfobase(projectName);Object manager=gateway.getInfobaseSynchronizationManager();
+        Object manager=gateway.getInfobaseSynchronizationManager();
         Method equality=manager.getClass().getMethod("getEqualityState",IProject.class,InfobaseReference.class);equality.setAccessible(true);Object state=equality.invoke(manager,project,base);
         Method connected=manager.getClass().getMethod("isConnected",IProject.class,InfobaseReference.class);connected.setAccessible(true);Object connection=connected.invoke(manager,project,base);
         String name=state instanceof Enum<?> value?value.name():String.valueOf(state);
@@ -754,14 +964,22 @@ public class EdtRuntimeService {
         return settings.withAdditionalParameters(merged);
     }
 
-    private static Object createAutoUpdateCallback(ClassLoader loader) throws ClassNotFoundException {
+    private static Object createAutoUpdateCallback(ClassLoader loader, boolean allowConflictOverride) throws ClassNotFoundException {
         Class<?> callbackInterface = Class.forName(
                 "com._1c.g5.v8.dt.platform.services.core.infobases.sync.IInfobaseUpdateCallback", //$NON-NLS-1$
                 true,
                 loader);
         return Proxy.newProxyInstance(callbackInterface.getClassLoader(),
                 new Class<?>[] { callbackInterface },
-                (Object proxy, Method method, Object[] args) -> handleUpdateCallback(proxy, method, args));
+                (Object proxy, Method method, Object[] args) -> handleConfigurationUpdateCallback(proxy, method, args, allowConflictOverride));
+    }
+
+    static Object handleConfigurationUpdateCallback(Object proxy, Method method, Object[] args, boolean allowOverride) {
+        if (!allowOverride && ("resolveInfobaseChanges".equals(method.getName()) || "onInfobaseChanges".equals(method.getName()))) {
+            throw new EdtToolException(EdtToolErrorCode.UPDATE_FAILED,
+                    "The infobase has conflicting changes; architect verification is required before overriding them");
+        }
+        return handleUpdateCallback(proxy, method, args);
     }
 
     private static Object handleUpdateCallback(Object proxy, Method method, Object[] args) {
@@ -769,23 +987,15 @@ public class EdtRuntimeService {
         if ("onConfirm".equals(name)) { //$NON-NLS-1$
             return Boolean.TRUE;
         }
-        // EDT 2025.2.x calls resolveInfobaseChanges (from IInfobaseChangesResolver); the legacy
-        // onInfobaseChanges name is kept for other API versions. Headless policy: the project overrides
-        // the infobase. We must ACTUALLY perform the override via the conflict resolver passed in the
-        // callback args (IInfobaseUpdateConflictResolver.overrideConflict) — just returning OVERRIDDEN
-        // reports success while leaving the infobase unsynced, so updateInfobase() returns false. We
-        // fall back to reporting OVERRIDDEN only when the resolver cannot be invoked.
+        // Perform the authorized override and adapt its result to the actual callback contract.
+        // Current EDT returns an enum from overrideConflict and expects a resolution wrapper here.
         if ("resolveInfobaseChanges".equals(name) || "onInfobaseChanges".equals(name)) { //$NON-NLS-1$ //$NON-NLS-2$
-            Object resolved = invokeConflictOverride(args);
-            if (resolved != null) {
-                return resolved;
+            Object resolved = invokeConflictOverride(method, args);
+            if (resolved == null) {
+                throw new EdtToolException(EdtToolErrorCode.UPDATE_FAILED,
+                        "EDT could not resolve the configuration conflict; no successful override was reported");
             }
-            Object overridden = enumValue(method.getReturnType(), "OVERRIDDEN"); //$NON-NLS-1$
-            if (overridden != null) {
-                return overridden;
-            }
-            Object deferred = enumValue(method.getReturnType(), "DEFERRED"); //$NON-NLS-1$
-            return deferred != null ? deferred : defaultValue(method.getReturnType());
+            return resolved;
         }
         if ("toString".equals(name) && method.getParameterCount() == 0) { //$NON-NLS-1$
             return "AutoUpdateCallbackProxy"; //$NON-NLS-1$
@@ -815,11 +1025,10 @@ public class EdtRuntimeService {
     /**
      * Performs the infobase override by reflectively invoking {@code overrideConflict(...)} on the
      * conflict resolver passed in the callback args (the arg exposing such a method). Arguments are
-     * matched to the available callback args by type, so it tolerates signature differences across EDT
-     * versions. Returns the resolver's result enum, or {@code null} when it cannot be invoked (the
-     * caller then safely falls back to reporting OVERRIDDEN).
+     * matched to the available callback args by type. Preserve compatible results and asynchronous
+     * wrappers. Wrap the current EDT enum only when the callback declares that wrapper type.
      */
-    private static Object invokeConflictOverride(Object[] args) {
+    private static Object invokeConflictOverride(Method callback, Object[] args) {
         if (args == null) {
             return null;
         }
@@ -837,9 +1046,17 @@ public class EdtRuntimeService {
             }
             try {
                 override.setAccessible(true);
-                return override.invoke(resolver, callArgs);
+                Object resolved = override.invoke(resolver, callArgs);
+                if (callback.getReturnType().isInstance(resolved)) {
+                    return resolved;
+                }
+                if (callback.getReturnType() == InfobaseConflictResolution.class
+                        && resolved instanceof InfobaseConflictResolutionResult resolution) {
+                    return new InfobaseConflictResolution(resolution);
+                }
+                return null;
             } catch (ReflectiveOperationException | RuntimeException e) {
-                LOG.warn("overrideConflict invocation failed; reporting OVERRIDDEN instead: " //$NON-NLS-1$
+                LOG.warn("overrideConflict invocation failed: " //$NON-NLS-1$
                         + e.getMessage());
                 return null;
             }
@@ -883,18 +1100,6 @@ public class EdtRuntimeService {
             result[p] = match;
         }
         return result;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Object enumValue(Class<?> type, String name) {
-        if (type != null && type.isEnum()) {
-            try {
-                return Enum.valueOf((Class<Enum>) type, name);
-            } catch (IllegalArgumentException e) {
-                return null;
-            }
-        }
-        return null;
     }
 
     private static Object defaultValue(Class<?> type) {

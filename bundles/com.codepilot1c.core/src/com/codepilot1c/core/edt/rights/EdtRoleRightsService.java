@@ -1,6 +1,11 @@
 package com.codepilot1c.core.edt.rights;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -9,11 +14,15 @@ import java.util.Set;
 import org.eclipse.core.resources.IProject;
 import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EObject;
+import org.eclipse.emf.ecore.util.EcoreUtil;
 
 import com._1c.g5.v8.bm.core.IBmNamespace;
 import com._1c.g5.v8.bm.core.IBmObject;
 import com._1c.g5.v8.bm.core.IBmPlatformTransaction;
 import com._1c.g5.v8.bm.core.IBmTransaction;
+import com._1c.g5.v8.dt.md.MdUtil;
+import com._1c.g5.v8.dt.metadata.dbview.DbViewFieldDef;
+import com._1c.g5.v8.dt.metadata.dbview.util.DbViewUtil;
 import com._1c.g5.v8.dt.metadata.mdclass.AbstractRoleDescription;
 import com._1c.g5.v8.dt.metadata.mdclass.Configuration;
 import com._1c.g5.v8.dt.metadata.mdclass.MdClassPackage;
@@ -26,6 +35,7 @@ import com._1c.g5.v8.dt.rights.model.RestrictionTemplate;
 import com._1c.g5.v8.dt.rights.model.Right;
 import com._1c.g5.v8.dt.rights.model.RightValue;
 import com._1c.g5.v8.dt.rights.model.RightsFactory;
+import com._1c.g5.v8.dt.rights.model.Rls;
 import com._1c.g5.v8.dt.rights.model.RoleDescription;
 import com._1c.g5.v8.dt.rights.model.util.RightName;
 import com._1c.g5.v8.dt.rights.model.util.RightsModelUtil;
@@ -37,6 +47,7 @@ import com.codepilot1c.core.edt.metadata.MetadataKind;
 import com.codepilot1c.core.edt.metadata.MetadataOperationCode;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
 import com.codepilot1c.core.logging.VibeLogger;
+import com.google.gson.Gson;
 
 /**
  * Read and mutate 1C role access rights (the EDT rights model stored under a {@code Role}).
@@ -46,7 +57,7 @@ import com.codepilot1c.core.logging.VibeLogger;
  * {@code RightValue} SET/UNSET/PROVIDED, plus optional RLS), three default flags, and RLS templates.
  * Mutation runs through {@link EdtMetadataService#mutateTopObjectAndExport} (BM write transaction +
  * filesystem export) and resolves rights via {@link IRightInfosService} and {@code RightsModelUtil};
- * RLS (per-record restrictions) is intentionally out of scope here (phase 2).</p>
+ * RLS is replaced atomically using the same derived fields as the native EDT role editor.</p>
  */
 public class EdtRoleRightsService {
 
@@ -56,6 +67,7 @@ public class EdtRoleRightsService {
             "ThinClient", "WebClient", "ExternalConnection", "Automation", "MobileClient", "DesktopClient"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$ //$NON-NLS-5$ //$NON-NLS-6$
 
     private static final VibeLogger.CategoryLogger LOG = VibeLogger.forClass(EdtRoleRightsService.class);
+    private static final Gson GSON = new Gson();
     private static final String ROLE_PREFIX = "Role."; //$NON-NLS-1$
 
     private final EdtMetadataGateway gateway;
@@ -107,10 +119,11 @@ public class EdtRoleRightsService {
             throw new MetadataOperationException(MetadataOperationCode.METADATA_NOT_FOUND,
                     "Role not found: " + roleFqn, false); //$NON-NLS-1$
         }
+        String revision = revisionOf(role);
         AbstractRoleDescription description = role.getRights();
         if (!(description instanceof RoleDescription roleDescription)) {
             return new RoleRightsSnapshot(projectName, roleFqn, role.getName(), false,
-                    false, false, false, List.of(), List.of());
+                    false, false, false, List.of(), List.of(), revision);
         }
         List<String> templates = new ArrayList<>();
         for (RestrictionTemplate template : roleDescription.getTemplates()) {
@@ -136,13 +149,60 @@ public class EdtRoleRightsService {
                 String value = objectRight.getValue() == null ? "UNSET" : objectRight.getValue().getName(); //$NON-NLS-1$
                 boolean hasRls = objectRight.getRestrictionsByCondition() != null
                         && !objectRight.getRestrictionsByCondition().isEmpty();
-                rights.add(new RightView(right.getName(), safeNameRu(right), value, hasRls));
+                rights.add(new RightView(right.getName(), safeNameRu(right), value, hasRls,
+                        restrictionViews(objectRight)));
             }
-            objects.add(new ObjectRightsView(objectFqn, resolveObjectKind(objectRights.getObject()), rights));
+            List<FieldView> availableFields = rlsFieldIndex(objectRights.getObject()).values().stream()
+                    .distinct().map(field -> new FieldView(RlsRules.fieldName(field, false),
+                            RlsRules.fieldName(field, true))).toList();
+            objects.add(new ObjectRightsView(objectFqn, resolveObjectKind(objectRights.getObject()), rights,
+                    availableFields));
         }
         return new RoleRightsSnapshot(projectName, roleFqn, role.getName(), true,
                 roleDescription.isSetForNewObjects(), roleDescription.isSetForAttributesByDefault(),
-                roleDescription.isIndependentRightsOfChildObjects(), templates, objects);
+                roleDescription.isIndependentRightsOfChildObjects(), templates, objects, revision);
+    }
+
+    private static List<RestrictionView> restrictionViews(ObjectRight right) {
+        List<RestrictionView> restrictions = new ArrayList<>();
+        for (Rls restriction : right.getRestrictionsByCondition()) {
+            restrictions.add(new RestrictionView(
+                    restriction.getFields().stream().map(field -> RlsRules.fieldName(field, false)).toList(),
+                    restriction.getCondition()));
+        }
+        return restrictions;
+    }
+
+    /** Hash the whole role, including entries excluded by a read filter and template bodies. */
+    static String revisionOf(Role role) {
+        AbstractRoleDescription description = role.getRights();
+        List<Object> state = new ArrayList<>(Arrays.asList(role.getUuid(), role.getName(),
+                role.getObjectBelonging(), description == null ? null : description.eClass().getName()));
+        if (description instanceof RoleDescription model) {
+            state.add(model.isSetForNewObjects());
+            state.add(model.isSetForAttributesByDefault());
+            state.add(model.isIndependentRightsOfChildObjects());
+            state.add(model.getTemplates().stream()
+                    .map(template -> Arrays.asList(template.getName(), template.getCondition())).toList());
+            state.add(model.getRights().stream().map(EdtRoleRightsService::objectRevision).toList());
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256") //$NON-NLS-1$
+                    .digest(GSON.toJson(state).getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e); //$NON-NLS-1$
+        }
+    }
+
+    private static List<?> objectRevision(ObjectRights block) {
+        EObject object = block.getObject();
+        Object identity = object instanceof MdObject metadata
+                ? Arrays.asList(metadata.getUuid(), metadata.getName(), metadata.eClass().getName())
+                : object == null ? null : EcoreUtil.getURI(object).toString();
+        return Arrays.asList(identity, block.getRights().stream()
+                .map(right -> Arrays.asList(right.getRight() == null ? null : right.getRight().getName(),
+                        right.getValue(), restrictionViews(right)))
+                .toList());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -151,9 +211,10 @@ public class EdtRoleRightsService {
 
     /**
      * Applies a batch of rights operations to a role (BM write transaction + filesystem export).
-     * Supported ops: {@code set_right}, {@code set_config_right}, {@code set_flags}, {@code clear_object}.
+     * Supported ops: rights, flags, and explicit {@code replace_rls}/{@code clear_rls}.
      */
-    public MutateResult mutateRoleRights(String projectName, String role, List<Map<String, Object>> operations) {
+    public MutateResult mutateRoleRights(String projectName, String role, List<Map<String, Object>> operations,
+            String expectedRevision) {
         IProject project = requireProject(projectName);
         String roleFqn = normalizeRoleFqn(role);
         if (operations == null || operations.isEmpty()) {
@@ -169,26 +230,31 @@ public class EdtRoleRightsService {
         IRightInfosService rightInfos = metadataService.resolveRightInfosService();
         List<String> applied = new ArrayList<>();
 
-        metadataService.mutateTopObjectAndExport(projectName, roleFqn, transaction -> {
+        var export = metadataService.mutateTopObjectAndReportExport(projectName, roleFqn, transaction -> {
             Role txRole = transaction.toTransactionObject(roleObject);
+            if (expectedRevision != null && !expectedRevision.equals(revisionOf(txRole))) {
+                throw new MetadataOperationException(MetadataOperationCode.ROLE_RIGHTS_REVISION_CONFLICT,
+                        "Role rights changed after inspection. Inspect again and review the change before validating.", //$NON-NLS-1$
+                        false);
+            }
             RoleDescription roleDescription = getOrCreateRoleDescription(transaction, project, txRole);
             for (Map<String, Object> operation : operations) {
                 applyOperation(transaction, projectName, roleFqn, txRole, roleDescription, configuration,
-                        rightInfos, operation, applied);
+                        rightInfos, operation, expectedRevision, applied);
             }
         });
         LOG.info("mutateRoleRights role=%s applied=%d", roleFqn, Integer.valueOf(applied.size())); //$NON-NLS-1$
-        return new MutateResult(projectName, roleFqn, applied.size(), applied);
+        return new MutateResult(projectName, roleFqn, applied.size(), applied, export);
     }
 
     private void applyOperation(IBmPlatformTransaction transaction, String projectName, String roleFqn, Role txRole,
             RoleDescription roleDescription, Configuration configuration, IRightInfosService rightInfos,
-            Map<String, Object> operation, List<String> applied) {
+            Map<String, Object> operation, String expectedRevision, List<String> applied) {
         String type = operation.get("op") == null //$NON-NLS-1$
                 ? "" : String.valueOf(operation.get("op")).trim().toLowerCase(Locale.ROOT); //$NON-NLS-1$ //$NON-NLS-2$
         switch (type) {
             case "set_right" -> { //$NON-NLS-1$
-                MdObject canonical = resolveTopObjectByFqn(configuration, asString(operation.get("object_fqn"))); //$NON-NLS-1$
+                MdObject canonical = resolveRightsTarget(configuration, asString(operation.get("object_fqn"))); //$NON-NLS-1$
                 EObject txObject = transaction.toTransactionObject(canonical);
                 setRightOnObject(projectName, roleFqn, roleDescription, txRole, txObject, rightInfos,
                         asString(operation.get("right")), operation.get("value"), applied); //$NON-NLS-1$ //$NON-NLS-2$
@@ -199,20 +265,83 @@ public class EdtRoleRightsService {
                         asString(operation.get("right")), operation.get("value"), applied); //$NON-NLS-1$ //$NON-NLS-2$
             }
             case "set_flags" -> applyFlags(roleDescription, operation, applied); //$NON-NLS-1$
+            case "replace_rls", "clear_rls" -> { //$NON-NLS-1$ //$NON-NLS-2$
+                requireRevision(expectedRevision);
+                String rightName = asString(operation.get("right")); //$NON-NLS-1$
+                if (rightName == null || rightName.isBlank()) {
+                    throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                            "right is required for RLS operations", false); //$NON-NLS-1$
+                }
+                MdObject canonical = resolveRightsTarget(configuration, asString(operation.get("object_fqn"))); //$NON-NLS-1$
+                EObject txObject = transaction.toTransactionObject(canonical);
+                Right right = findRight(rightInfos.getEClassRights(txObject, txObject.eClass()),
+                        rightName);
+                if (right == null) {
+                    throw unsupportedRightException(projectName, roleFqn, txObject,
+                            asString(operation.get("right")), rightInfos.getEClassRights(txObject, txObject.eClass())); //$NON-NLS-1$
+                }
+                if (!(txObject instanceof MdObject mdObject) || DbViewUtil.getBasicDbViewDefs(mdObject) == null
+                        || !RlsRules.supportsRight(right.getName())) {
+                    throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                            "Target does not support this data access restriction", false); //$NON-NLS-1$
+                }
+                ObjectRights objectRights = RightsModelUtil.filterObjectRightsByEObjectFastly(txObject, roleDescription);
+                ObjectRight entry = objectRights == null ? null
+                        : RightsModelUtil.filterObjectRightByRight(right, objectRights.getRights());
+                if ("clear_rls".equals(type)) { //$NON-NLS-1$
+                    int previous = entry == null ? 0 : entry.getRestrictionsByCondition().size();
+                    if (entry != null) {
+                        entry.getRestrictionsByCondition().clear();
+                    }
+                    applied.add("clear_rls " + operation.get("object_fqn") + "." + right.getName() //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+                            + " (was " + previous + " restrictions)"); //$NON-NLS-1$ //$NON-NLS-2$
+                } else {
+                    if (entry == null && RightsModelUtil.getDefaultRightValue(txObject, txRole) == RightValue.SET) {
+                        throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                                "This right is granted by default. Repeating set_right cannot create an explicit grant. " //$NON-NLS-1$
+                                        + "Review the role defaults before defining an RLS restriction.", false); //$NON-NLS-1$
+                    }
+                    RlsRules.replace(entry, operation.get("restrictions"), rlsFieldIndex(txObject)); //$NON-NLS-1$
+                    applied.add("replace_rls " + operation.get("object_fqn") + "." + right.getName() //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+                            + "=" + entry.getRestrictionsByCondition().size() + " restrictions"); //$NON-NLS-1$ //$NON-NLS-2$
+                }
+            }
             case "clear_object" -> { //$NON-NLS-1$
                 String objectFqn = asString(operation.get("object_fqn")); //$NON-NLS-1$
-                MdObject canonical = resolveTopObjectByFqn(configuration, objectFqn);
+                MdObject canonical = resolveRightsTarget(configuration, objectFqn);
                 EObject txObject = transaction.toTransactionObject(canonical);
                 ObjectRights existing = RightsModelUtil.filterObjectRightsByEObjectFastly(txObject, roleDescription);
                 if (existing != null) {
+                    boolean restricted = existing.getRights().stream().anyMatch(
+                            entry -> !entry.getRestrictionsByCondition().isEmpty());
+                    if (restricted) {
+                        requireRevision(expectedRevision);
+                    }
+                    if (restricted && RightsModelUtil.getDefaultRightValue(txObject, txRole) != RightValue.UNSET) {
+                        throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                                "clear_object would remove restrictions and restore default or inherited grants; revoke the rights "
+                                        + "explicitly or use clear_rls if unrestricted access is intended", false); //$NON-NLS-1$
+                    }
                     roleDescription.getRights().remove(existing);
                     applied.add("clear " + objectFqn); //$NON-NLS-1$
                 }
             }
             default -> throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
                     "Unknown op: '" + type //$NON-NLS-1$
-                            + "' (use set_right, set_config_right, set_flags, clear_object)", false); //$NON-NLS-1$
+                            + "' (use set_right, set_config_right, set_flags, clear_object, replace_rls, clear_rls)", false); //$NON-NLS-1$
         }
+    }
+
+    private static void requireRevision(String expectedRevision) {
+        if (expectedRevision == null) {
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                    "expected_revision is required to change RLS. Read it with inspect_role_rights.", false); //$NON-NLS-1$
+        }
+    }
+
+    private static Map<String, DbViewFieldDef> rlsFieldIndex(EObject object) {
+        List<DbViewFieldDef> fields = DbViewUtil.getRlsFields(object);
+        return RlsRules.fieldIndex(fields == null ? List.of() : fields);
     }
 
     private void setRightOnObject(String projectName, String roleFqn, RoleDescription roleDescription, Role txRole, EObject txObject,
@@ -226,12 +355,17 @@ public class EdtRoleRightsService {
         Set<Right> available = rightInfos.getEClassRights(txObject, eClass);
         Right right = findRight(available, rightName.trim());
         if (right == null) {
+            ObjectRights existing = RightsModelUtil.filterObjectRightsByEObjectFastly(txObject, roleDescription);
+            if (value == RightValue.UNSET && existing != null
+                    && RightsModelUtil.getDefaultRightValue(txObject, txRole) == RightValue.UNSET
+                    && revokeUnavailableRight(existing, rightName.trim(), applied)) {
+                return;
+            }
             throw unsupportedRightException(projectName, roleFqn, txObject, rightName, available);
         }
         ObjectRights objectRights = RightsModelUtil.getOrCreateObjectRights(txObject, roleDescription);
         RightValue defaultValue = RightsModelUtil.getDefaultRightValue(txObject, txRole);
-        RightsModelUtil.changeObjectRight(value, defaultValue, objectRights, right);
-        applied.add("set " + right.getName() + "=" + value.getName()); //$NON-NLS-1$ //$NON-NLS-2$
+        applyRightValue(objectRights, right, value, defaultValue, "set ", applied); //$NON-NLS-1$
         Set<RightName> dependencies = value == RightValue.SET
                 ? RightsModelUtil.getCheckDependeces(right)
                 : RightsModelUtil.getUncheckDependeces(right);
@@ -239,11 +373,38 @@ public class EdtRoleRightsService {
             for (RightName dependencyName : dependencies) {
                 Right dependency = findRight(available, dependencyName.getName());
                 if (dependency != null) {
-                    RightsModelUtil.changeObjectRight(value, defaultValue, objectRights, dependency);
-                    applied.add("  +dep " + dependency.getName() + "=" + value.getName()); //$NON-NLS-1$ //$NON-NLS-2$
+                    applyRightValue(objectRights, dependency, value, defaultValue, "  +dep ", applied); //$NON-NLS-1$
                 }
             }
         }
+    }
+
+    boolean revokeUnavailableRight(ObjectRights existing, String requested, List<String> applied) {
+        List<ObjectRight> matches = existing.getRights().stream().filter(entry -> {
+            Right candidate = entry.getRight();
+            return candidate != null && (requested.equalsIgnoreCase(candidate.getName())
+                    || requested.equalsIgnoreCase(safeNameRu(candidate)));
+        }).toList();
+        for (ObjectRight entry : matches) {
+            applied.add("remove unavailable " + entry.getRight().getName() + " (was " //$NON-NLS-1$ //$NON-NLS-2$
+                    + (entry.getValue() == null ? "Unset" : entry.getValue().getName()) + ")"); //$NON-NLS-1$ //$NON-NLS-2$
+        }
+        return existing.getRights().removeAll(matches);
+    }
+
+    private static void applyRightValue(ObjectRights objectRights, Right right, RightValue value,
+            RightValue defaultValue, String prefix, List<String> applied) {
+        RightValue before = effectiveValue(objectRights, right, defaultValue);
+        RightsModelUtil.changeObjectRight(value, defaultValue, objectRights, right);
+        RightValue after = effectiveValue(objectRights, right, defaultValue);
+        if (before != after) {
+            applied.add(prefix + right.getName() + "=" + after.getName() + " (was " + before.getName() + ")"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+        }
+    }
+
+    private static RightValue effectiveValue(ObjectRights objectRights, Right right, RightValue defaultValue) {
+        ObjectRight entry = RightsModelUtil.filterObjectRightByRight(right, objectRights.getRights());
+        return entry != null && entry.getValue() != null ? entry.getValue() : defaultValue;
     }
 
     private void applyFlags(RoleDescription roleDescription, Map<String, Object> operation, List<String> applied) {
@@ -313,7 +474,7 @@ public class EdtRoleRightsService {
                 "Role not found: " + roleFqn, false); //$NON-NLS-1$
     }
 
-    private MdObject resolveTopObjectByFqn(Configuration configuration, String fqn) {
+    MdObject resolveRightsTarget(Configuration configuration, String fqn) {
         if (fqn == null || fqn.isBlank()) {
             throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
                     "object_fqn is required", false); //$NON-NLS-1$
@@ -322,6 +483,14 @@ public class EdtRoleRightsService {
         if (dot <= 0 || dot == fqn.length() - 1) {
             throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
                     "object_fqn must be in Kind.Name form: " + fqn, false); //$NON-NLS-1$
+        }
+        if (dot != fqn.lastIndexOf('.')) {
+            MdObject nested = metadataService.resolveReferenceTarget(configuration, fqn);
+            if (nested != null) {
+                return nested;
+            }
+            throw new MetadataOperationException(MetadataOperationCode.METADATA_NOT_FOUND,
+                    "Object not found: " + fqn, false); //$NON-NLS-1$
         }
         String kindToken = fqn.substring(0, dot);
         String name = fqn.substring(dot + 1);
@@ -450,6 +619,13 @@ public class EdtRoleRightsService {
         if (object == null) {
             return "(unknown)"; //$NON-NLS-1$
         }
+        if (object instanceof MdObject metadata && metadata.eContainer() instanceof MdObject owner
+                && !(owner instanceof Configuration)) {
+            var qualified = MdUtil.getFullyQualifiedName(metadata);
+            if (qualified != null && !qualified.isEmpty()) {
+                return qualified.toString();
+            }
+        }
         if (object instanceof IBmObject bmObject) {
             String fqn = BmObjectHelper.safeTopFqn(bmObject);
             if (fqn != null && !fqn.isBlank()) {
@@ -517,18 +693,27 @@ public class EdtRoleRightsService {
             boolean setForAttributesByDefault,
             boolean independentRightsOfChildObjects,
             List<String> templates,
-            List<ObjectRightsView> objects) {
+            List<ObjectRightsView> objects,
+            String revision) {
     }
 
     /** Rights set on one metadata object within a role. */
-    public record ObjectRightsView(String objectFqn, String objectKind, List<RightView> rights) {
+    public record ObjectRightsView(String objectFqn, String objectKind, List<RightView> rights,
+            List<FieldView> availableRlsFields) {
     }
 
     /** A single right entry: English/Russian name, value (SET/UNSET/PROVIDED), and RLS presence. */
-    public record RightView(String name, String nameRu, String value, boolean hasRls) {
+    public record RightView(String name, String nameRu, String value, boolean hasRls,
+            List<RestrictionView> restrictions) {
     }
 
+    /** Empty fields are the native "other fields" restriction, not unrestricted access. */
+    public record RestrictionView(List<String> fields, String condition) { }
+
+    public record FieldView(String name, String nameRu) { }
+
     /** Result of a {@link #mutateRoleRights} batch. */
-    public record MutateResult(String project, String roleFqn, int operationsApplied, List<String> details) {
+    public record MutateResult(String project, String roleFqn, int operationsApplied, List<String> details,
+            EdtMetadataService.CommittedExport export) {
     }
 }

@@ -4,6 +4,7 @@
  */
 package com.codepilot1c.runtime.agent;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 
 import com.codepilot1c.runtime.provider.ChatCompletionResponse;
 import com.codepilot1c.runtime.provider.OpenAiCompatibleProvider;
@@ -36,8 +38,15 @@ public final class OpenAiCompatibleAgentModel implements StreamingAgentModel {
 
     @Override
     public CompletionStage<AgentMessage.Assistant> complete(Request request, CancellationToken cancellation) {
+        return completeObserved(request, cancellation, ignored -> { });
+    }
+
+    @Override
+    public CompletionStage<AgentMessage.Assistant> completeObserved(Request request, CancellationToken cancellation,
+            Consumer<CompletionAccounting> observer) {
         Objects.requireNonNull(request, "request"); //$NON-NLS-1$
         Objects.requireNonNull(cancellation, "cancellation"); //$NON-NLS-1$
+        Objects.requireNonNull(observer, "observer");
         if (cancellation.isCancelled()) return cancelled();
 
         CompletableFuture<ChatCompletionResponse> response;
@@ -55,13 +64,84 @@ public final class OpenAiCompatibleAgentModel implements StreamingAgentModel {
                 throw new CompletionException(new AgentModelException(
                         AgentModelException.Kind.TRANSPORT, "Provider transport failed", unwrap(failure))); //$NON-NLS-1$
             }
+            JsonElement parsed = JsonNull.INSTANCE;
+            JsonParseException decodingFailure = null;
+            try {
+                parsed = JsonParser.parseString(value.body());
+            } catch (JsonParseException malformedJson) {
+                decodingFailure = malformedJson;
+            }
+            observer.accept(readAccounting(parsed));
             if (!value.isSuccessful()) {
                 throw new CompletionException(new AgentModelException(
                         AgentModelException.Kind.HTTP,
                         "Provider returned an HTTP error", value.statusCode())); //$NON-NLS-1$
             }
-            return parse(value.body());
+            if (decodingFailure != null) throw malformed(decodingFailure);
+            return parse(parsed);
         });
+    }
+
+    private CompletionAccounting readAccounting(JsonElement parsed) {
+        if (!parsed.isJsonObject()) {
+            return new CompletionAccounting(null, null, null, Optional.empty(), Optional.empty(), true, true);
+        }
+        JsonObject root = parsed.getAsJsonObject();
+        JsonElement rawUsage = root.get("usage");
+        JsonObject usage = rawUsage != null && rawUsage.isJsonObject() ? rawUsage.getAsJsonObject() : new JsonObject();
+        Optional<ProviderStreamEvent.Usage> tokens = Optional.empty();
+        Optional<BigDecimal> cost = Optional.empty();
+        boolean invalidUsage = rawUsage != null && !rawUsage.isJsonNull() && !rawUsage.isJsonObject();
+        boolean invalidCost = invalidUsage;
+        if (usage.has("prompt_tokens") || usage.has("completion_tokens") || usage.has("total_tokens")) {
+            try {
+                long input = count(usage, "prompt_tokens");
+                long output = count(usage, "completion_tokens");
+                long total = count(usage, "total_tokens");
+                if (Math.addExact(input, output) != total) throw new IllegalArgumentException("Inconsistent token count");
+                tokens = Optional.of(new ProviderStreamEvent.Usage(input, output, total));
+            } catch (IllegalArgumentException | ArithmeticException failure) {
+                invalidUsage = true;
+            }
+        }
+        JsonElement rawCost = usage.get("cost");
+        if (rawCost != null && !rawCost.isJsonNull()) {
+            try {
+                if (!rawCost.isJsonPrimitive() || !rawCost.getAsJsonPrimitive().isNumber()) {
+                    throw new IllegalArgumentException("Cost is not numeric");
+                }
+                BigDecimal value = rawCost.getAsBigDecimal();
+                CompletionAccounting.validateCost(value);
+                cost = Optional.of(value);
+            } catch (IllegalArgumentException | ArithmeticException failure) {
+                invalidCost = true;
+            }
+        }
+        String finish = null;
+        JsonElement choices = root.get("choices");
+        if (choices != null && choices.isJsonArray() && !choices.getAsJsonArray().isEmpty()
+                && choices.getAsJsonArray().get(0).isJsonObject()) {
+            finish = label(choices.getAsJsonArray().get(0).getAsJsonObject(), "finish_reason");
+        }
+        return new CompletionAccounting(label(root, "id"), label(root, "model"), finish,
+                tokens, cost, invalidUsage, invalidCost);
+    }
+
+    private long count(JsonObject usage, String name) {
+        JsonElement value = usage.get(name);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("Token count is not numeric");
+        }
+        long count = value.getAsBigDecimal().longValueExact();
+        if (count < 0) throw new IllegalArgumentException("Token count is negative");
+        return count;
+    }
+
+    private String label(JsonObject root, String name) {
+        JsonElement value = root.get(name);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) return null;
+        String text = value.getAsString();
+        return text.matches("[A-Za-z0-9._:/-]{1,200}") ? text : null;
     }
 
     @Override
@@ -158,9 +238,8 @@ public final class OpenAiCompatibleAgentModel implements StreamingAgentModel {
         return value;
     }
 
-    private AgentMessage.Assistant parse(String body) {
+    private AgentMessage.Assistant parse(JsonElement parsed) {
         try {
-            JsonElement parsed = JsonParser.parseString(body);
             if (!parsed.isJsonObject()) throw malformed();
             JsonArray choices = array(parsed.getAsJsonObject(), "choices"); //$NON-NLS-1$
             if (choices.size() == 0 || !choices.get(0).isJsonObject()) throw malformed();

@@ -12,11 +12,13 @@ import java.util.concurrent.CompletableFuture;
 
 import com.codepilot1c.core.logging.VibeLogger;
 import com.codepilot1c.core.tools.ITool;
+import com.codepilot1c.core.tools.ToolMeta;
 import com.codepilot1c.core.tools.ToolResult;
 import com.codepilot1c.ui.diagnostics.EdtDiagnostic.Severity;
 import com.codepilot1c.ui.diagnostics.EdtDiagnosticsCollector;
 import com.codepilot1c.ui.diagnostics.EdtDiagnosticsCollector.DiagnosticsQuery;
 import com.codepilot1c.ui.diagnostics.EdtDiagnosticsCollector.DiagnosticsResult;
+import com.codepilot1c.ui.diagnostics.DiagnosticsSummary;
 
 /**
  * Tool for getting EDT diagnostics (errors, warnings) for project, file or active editor.
@@ -31,6 +33,8 @@ import com.codepilot1c.ui.diagnostics.EdtDiagnosticsCollector.DiagnosticsResult;
  * <li>"get_diagnostics(path='/Project/Module.bsl')" → get diagnostics for specific file</li>
  * </ul>
  */
+@ToolMeta(name = "get_diagnostics", category = "diagnostics", mutating = false,
+        tags = {"read-only", "workspace", "edt"})
 public class GetDiagnosticsTool implements ITool {
 
     private static final VibeLogger.CategoryLogger LOG = VibeLogger.forClass(GetDiagnosticsTool.class);
@@ -54,7 +58,7 @@ public class GetDiagnosticsTool implements ITool {
                     },
                     "project_name": {
                         "type": "string",
-                        "description": "EDT project name for scope=project. If omitted, default project or workspace diagnostics are used."
+                        "description": "EDT project name. For file/module with a path, restricts resolution to this project. If omitted, the usual workspace path or default project is used."
                     },
                     "object": {
                         "type": "string",
@@ -67,12 +71,17 @@ public class GetDiagnosticsTool implements ITool {
                     },
                     "max_items": {
                         "type": "integer",
-                        "description": "Максимальное количество диагностик. 0 означает без ограничений. По умолчанию: 0"
+                        "description": "Максимум подробных диагностик, а в summary максимум примеров среди групп. Полные счётчики summary вычисляются до ограничения. 0 означает без ограничений. По умолчанию 0."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "description": "Время ожидания пересчёта диагностик в мс (0-2000). По умолчанию: 0"
                     },
+                    "format": {"type": "string", "enum": ["detailed", "summary"], "description": "summary returns grouped JSON with counts computed before output limits. Default detailed."},
+                    "group_by": {"type": "string", "enum": ["check", "module", "object"], "description": "Summary grouping. Supplying summary options selects summary format. Default check."},
+                    "max_groups": {"type": "integer", "minimum": 0, "description": "Maximum summary groups. Zero means all groups."},
+                    "check_ids": {"type": "array", "items": {"type": "string"}, "description": "Exact check IDs, falling back to marker type when no check ID is known. Filtered before aggregation."},
+                    "module_paths": {"type": "array", "items": {"type": "string"}, "description": "Exact workspace-relative module paths. Filtered before aggregation."},
                     "include_runtime_markers": {
                         "type": "boolean",
                         "description": "Включить дополнительные диагностики из EDT marker manager (для scope=project). По умолчанию: true"
@@ -99,10 +108,19 @@ public class GetDiagnosticsTool implements ITool {
 
     @Override
     public CompletableFuture<ToolResult> execute(Map<String, Object> parameters) {
+        String format = String.valueOf(parameters.getOrDefault("format", "detailed"));
+        boolean options = parameters.keySet().stream().anyMatch(java.util.Set.of("group_by", "max_groups", "check_ids", "module_paths")::contains);
+        if (!java.util.Set.of("detailed", "summary").contains(format)
+                || options && parameters.containsKey("format") && "detailed".equals(format)) {
+            return CompletableFuture.completedFuture(ToolResult.failure("Invalid diagnostics format or conflicting summary options"));
+        }
+        DiagnosticsSummary.Request summary;
+        try { summary = options || "summary".equals(format) ? DiagnosticsSummary.Request.from(parameters) : null; }
+        catch (IllegalArgumentException invalid) { return CompletableFuture.completedFuture(ToolResult.failure(invalid.getMessage())); }
         // Parse parameters
         String scope = (String) parameters.getOrDefault("scope", ""); //$NON-NLS-1$ //$NON-NLS-2$
         String path = firstString(parameters.get("path"), parameters.get("file")); //$NON-NLS-1$ //$NON-NLS-2$
-        String projectName = (String) parameters.get("project_name"); //$NON-NLS-1$
+        String projectName = asNonBlankString(parameters.get("project_name")); //$NON-NLS-1$
         String objectFilter = asNonBlankString(parameters.get("object")); //$NON-NLS-1$
         String severityStr = (String) parameters.getOrDefault("severity", "info"); //$NON-NLS-1$ //$NON-NLS-2$
         int maxItems = getIntParam(parameters, "max_items", 0); //$NON-NLS-1$
@@ -120,7 +138,7 @@ public class GetDiagnosticsTool implements ITool {
         Severity minSeverity = parseSeverity(severityStr);
 
         DiagnosticsQuery query = new DiagnosticsQuery(
-                minSeverity, maxItems, true, waitMs, includeRuntimeMarkers, objectFilter);
+                minSeverity, summary == null ? maxItems : 0, summary == null, waitMs, includeRuntimeMarkers, objectFilter);
         EdtDiagnosticsCollector collector = EdtDiagnosticsCollector.getInstance();
 
         String normalizedScope = normalizeScope(scope, path, projectName);
@@ -140,15 +158,22 @@ public class GetDiagnosticsTool implements ITool {
             case "project" -> collectWorkspaceDiagnostics
                     ? collector.collectFromWorkspace(query)
                     : collector.collectFromProject(projectName, query); //$NON-NLS-1$
-            case "file" -> collector.collectFromFile(path, query); //$NON-NLS-1$
+            case "file" -> collector.collectFromFile(path, projectName, query); //$NON-NLS-1$
             case "active_editor", "active_file" -> collector.collectFromActiveEditor(query); //$NON-NLS-1$ //$NON-NLS-2$
             default -> collector.collectFromActiveEditor(query);
         };
 
         return resultFuture.thenApply(result -> {
+            if (summary != null) {
+                var grouped = DiagnosticsSummary.format(result, summary);
+                return ToolResult.success(grouped.toString(), ToolResult.ToolResultType.SEARCH_RESULTS, grouped);
+            }
             String formatted = result.formatForLlm();
             LOG.debug("get_diagnostics result: %d errors, %d warnings", //$NON-NLS-1$
                     result.errorCount(), result.warningCount());
+            if (result.fileStatus() != null) {
+                return ToolResult.success(formatted, result.fileDetails());
+            }
             return ToolResult.success(formatted);
         }).exceptionally(e -> {
             LOG.error("get_diagnostics failed: %s", e.getMessage()); //$NON-NLS-1$

@@ -58,6 +58,11 @@ public class Session {
     private String agentProfile;
     /** Per-view model id chosen for this session (multi-view: each chat window keeps its own model). */
     private String modelId;
+    private String connectionId;
+
+    public String getConnectionId() { return connectionId; }
+    public void setConnectionId(String id) { connectionId = id; }
+
     private int totalTokens;
 
     /**

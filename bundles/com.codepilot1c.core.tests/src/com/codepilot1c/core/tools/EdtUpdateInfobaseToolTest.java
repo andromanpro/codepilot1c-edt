@@ -7,7 +7,9 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -18,6 +20,7 @@ import com.codepilot1c.core.tools.workspace.BackgroundJobRegistry.JobState;
 import com.codepilot1c.core.tools.workspace.BackgroundJobRegistry.JobStatus;
 import com.codepilot1c.core.tools.workspace.EdtUpdateInfobaseTool;
 import com._1c.g5.v8.dt.platform.services.model.InfobaseReference;
+import com.codepilot1c.core.edt.infobase.StoredConfigurationVerification.Expectations;
 import com.codepilot1c.core.edt.runtime.EdtProjectResolver;
 import com.codepilot1c.core.edt.runtime.EdtRuntimeService;
 import com.codepilot1c.core.edt.runtime.EdtToolErrorCode;
@@ -176,6 +179,75 @@ public class EdtUpdateInfobaseToolTest {
         pollForTerminal(BackgroundJobRegistry.getInstance(), jobId);
     }
 
+    @Test
+    public void nativeSuccessWithMissingMetadataFailsTheAsyncReceipt() throws Exception {
+        var tool = verificationTool(false);
+        var response = tool.execute(Map.of("project_name", "BspDemo", "async", true,
+                "expected_metadata", Map.of("present", List.of("Constant.МинимальнаяСумма")))).join();
+        assertTrue(response.isSuccess());
+        String jobId = JsonParser.parseString(response.getContent()).getAsJsonObject().get("job_id").getAsString();
+        JobStatus finished = pollForTerminal(BackgroundJobRegistry.getInstance(), jobId);
+        assertEquals(JobState.FAILED, finished.getState());
+        assertTrue(finished.getError().contains("UPDATE_VERIFICATION_FAILED"));
+        assertTrue(finished.getError().contains("Constant.МинимальнаяСумма"));
+    }
+
+    @Test
+    public void verifiedReceiptContainsInventoryAndMetadata() throws Exception {
+        var result = verificationTool(true).execute(Map.of("project_name", "BspDemo",
+                "expected_metadata", Map.of("present", List.of("Constant.МинимальнаяСумма")))).join();
+        assertTrue(result.isSuccess());
+        var json = JsonParser.parseString(result.getContent()).getAsJsonObject();
+        assertTrue(json.get("updated").getAsBoolean());
+        assertTrue(json.get("metadata_verified").getAsBoolean());
+        assertEquals("observed-inventory", json.get("verified_inventory_sha256").getAsString());
+    }
+
+    @Test
+    public void conflictingMetadataExpectationsFailBeforeUpdateIsScheduled() throws Exception {
+        var result = verificationTool(false).execute(Map.of("project_name", "BspDemo", "async", true,
+                "expected_metadata", Map.of("present", List.of("Constant.Limit"), "absent", List.of("Constant.Limit")))).join();
+        assertFalse(result.isSuccess());
+        assertTrue(result.getErrorMessage().contains("INVALID_ARGUMENT"));
+    }
+
+    private static EdtUpdateInfobaseTool verificationTool(boolean present) throws Exception {
+        File workspace = Files.createTempDirectory("edt-verified-update").toFile();
+        var reference = com._1c.g5.v8.dt.platform.services.core.infobases.InfobaseReferences
+                .newFileInfobaseReference(new File(workspace, "fixture").getAbsolutePath());
+        reference.setUuid(UUID.randomUUID());
+        var runtime = new StubRuntimeService() {
+            @Override
+            public boolean requiresFullReload(String projectName) {
+                return false;
+            }
+
+            @Override
+            public boolean updateBoundInfobase(String projectName, InfobaseReference infobase, boolean keepConnected,
+                    org.eclipse.core.runtime.IProgressMonitor monitor, boolean fullReload) {
+                assertTrue(reference == infobase);
+                return true;
+            }
+        };
+        return new TestEdtUpdateInfobaseTool(new StubProjectResolver() {
+            @Override
+            public InfobaseReference resolveInfobase(String projectName, File workspaceRoot) {
+                return reference;
+            }
+        }, runtime, workspace) {
+            @Override
+            protected String verifyStoredMetadata(String projectName, InfobaseReference infobase, Expectations expected,
+                    boolean keepConnected, org.eclipse.core.runtime.NullProgressMonitor monitor) {
+                assertTrue(reference == infobase);
+                if (!present) {
+                    throw new EdtToolException(EdtToolErrorCode.UPDATE_VERIFICATION_FAILED,
+                            "Missing " + expected.present().get(0));
+                }
+                return "observed-inventory";
+            }
+        };
+    }
+
     private static JobStatus pollForTerminal(BackgroundJobRegistry registry, String jobId)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -198,6 +270,11 @@ public class EdtUpdateInfobaseToolTest {
         BlockingRuntimeService(CountDownLatch entered, CountDownLatch release) {
             this.entered = entered;
             this.release = release;
+        }
+
+        @Override
+        public boolean requiresFullReload(String projectName) {
+            return false;
         }
 
         @Override

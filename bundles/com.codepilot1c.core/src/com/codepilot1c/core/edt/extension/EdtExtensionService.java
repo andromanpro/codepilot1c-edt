@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.nio.file.Path;
 
 import org.eclipse.core.resources.IProject;
@@ -16,20 +17,31 @@ import org.eclipse.emf.common.util.EMap;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.EStructuralFeature;
+import org.eclipse.emf.ecore.util.EcoreUtil;
 
 import com._1c.g5.v8.bm.core.IBmObject;
 import com._1c.g5.v8.bm.core.IBmPlatformTransaction;
 import com._1c.g5.v8.dt.core.platform.IExtensionProject;
 import com._1c.g5.v8.dt.core.platform.IV8Project;
 import com._1c.g5.v8.dt.core.platform.IV8ProjectManager;
+import com._1c.g5.v8.dt.form.model.Form;
+import com._1c.g5.v8.dt.form.model.FormAttribute;
+import com._1c.g5.v8.dt.metadata.mdclass.BasicForm;
+import com._1c.g5.v8.dt.metadata.mdclass.CommandGroup;
+import com._1c.g5.v8.dt.metadata.mdclass.CommonCommand;
 import com._1c.g5.v8.dt.metadata.mdclass.CompatibilityMode;
 import com._1c.g5.v8.dt.metadata.mdclass.Configuration;
 import com._1c.g5.v8.dt.metadata.mdclass.MdClassFactory;
 import com._1c.g5.v8.dt.metadata.mdclass.MdObject;
+import com._1c.g5.v8.dt.metadata.mdclass.ObjectBelonging;
+import com._1c.g5.v8.dt.metadata.mdclass.Subsystem;
 import com._1c.g5.v8.dt.metadata.mdclass.extension.type.MdPropertyState;
 import com._1c.g5.v8.dt.platform.version.Version;
 import com.codepilot1c.core.edt.BmObjectHelper;
 import com.codepilot1c.core.edt.metadata.EdtMetadataGateway;
+import com.codepilot1c.core.edt.metadata.EdtMetadataService;
+import com.codepilot1c.core.edt.metadata.MetadataConfigurationCollections;
+import com.codepilot1c.core.edt.metadata.MetadataKind;
 import com.codepilot1c.core.edt.metadata.MetadataOperationCode;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
 
@@ -83,7 +95,13 @@ public class EdtExtensionService {
                     "Base configuration is unavailable for project: " + effectiveBaseProjectName, false); //$NON-NLS-1$
         }
 
-        MdObject source = findSourceObject(baseConfiguration, request.normalizedSourceObjectFqn());
+        String sourceReference = request.normalizedSourceObjectFqn();
+        int formAttributeSeparator = sourceReference.toLowerCase(Locale.ROOT).lastIndexOf(".formattribute.");
+        if (formAttributeSeparator > 0) {
+            return adoptFormAttribute(request, extensionProject, effectiveBaseProjectName, baseConfiguration,
+                    sourceReference, formAttributeSeparator);
+        }
+        MdObject source = findSourceObject(baseConfiguration, sourceReference);
         if (source == null) {
             throw new MetadataOperationException(
                     MetadataOperationCode.METADATA_NOT_FOUND,
@@ -92,50 +110,142 @@ public class EdtExtensionService {
 
         boolean alreadyAdopted = gateway.getModelObjectAdopter().isAdopted(source, extensionProject);
         MdObject adopted = null;
+        boolean requiresTypedRootLink = supportsTypedRootLink(source)
+                && (baseConfiguration.getContent().contains(source) || hasTypedRootLink(baseConfiguration, source));
+        boolean repairOnly = alreadyAdopted && !request.shouldUpdateIfExists();
         boolean updated = false;
-        try {
-            if (alreadyAdopted) {
-                if (!request.shouldUpdateIfExists()) {
-                    throw new MetadataOperationException(
-                            MetadataOperationCode.EXTENSION_ADOPT_CONFLICT,
-                            "Object already adopted to extension: " + request.normalizedSourceObjectFqn(), false); //$NON-NLS-1$
-                }
-                adopted = castMdObject(gateway.getModelObjectAdopter()
-                        .updateAdopted(source, extensionProject, new NullProgressMonitor()));
-                updated = true;
-            } else {
-                adopted = castMdObject(gateway.getModelObjectAdopter()
-                        .adoptAndAttach(source, extensionProject, new NullProgressMonitor()));
-            }
-        } catch (CoreException e) {
-            throw new MetadataOperationException(
-                    MetadataOperationCode.EDT_TRANSACTION_FAILED,
-                    "Failed to adopt object: " + e.getMessage(), false, e); //$NON-NLS-1$
-        } catch (RuntimeException e) {
-            throw new MetadataOperationException(
-                    MetadataOperationCode.EDT_TRANSACTION_FAILED,
-                    "Failed to adopt object: " + e.getMessage(), false, e); //$NON-NLS-1$
-        }
-        if (adopted == null) {
+        if (repairOnly) {
             adopted = castMdObject(gateway.getModelObjectAdopter().getAdopted(source, extensionProject));
+            if (!requiresTypedRootLink || hasTypedRootLink(extensionProject.getConfiguration(), adopted)) {
+                throw new MetadataOperationException(MetadataOperationCode.EXTENSION_ADOPT_CONFLICT,
+                        "Object already adopted to extension: " + request.normalizedSourceObjectFqn(), false);
+            }
+        } else {
+            try {
+                if (alreadyAdopted) {
+                    adopted = castMdObject(gateway.getModelObjectAdopter()
+                            .updateAdopted(source, extensionProject, new NullProgressMonitor()));
+                    updated = true;
+                } else {
+                    adopted = castMdObject(gateway.getModelObjectAdopter()
+                            .adoptAndAttach(source, extensionProject, new NullProgressMonitor()));
+                }
+            } catch (CoreException | RuntimeException e) {
+                throw new MetadataOperationException(MetadataOperationCode.EDT_TRANSACTION_FAILED,
+                        "Failed to adopt object: " + e.getMessage(), false, e);
+            }
+            if (adopted == null) {
+                adopted = castMdObject(gateway.getModelObjectAdopter().getAdopted(source, extensionProject));
+            }
         }
         if (adopted == null) {
-            throw new MetadataOperationException(
-                    MetadataOperationCode.EXTENSION_API_UNAVAILABLE,
-                    "ModelObjectAdopter returned null adopted object", false); //$NON-NLS-1$
+            throw new MetadataOperationException(MetadataOperationCode.EXTENSION_API_UNAVAILABLE,
+                    "ModelObjectAdopter returned null adopted object", false);
         }
 
-        String sourceFqn = safeFqn(source, source.eClass().getName(), safe(source.getName()));
-        String adoptedFqn = safeFqn(adopted, adopted.eClass().getName(), safe(adopted.getName()));
+        String sourceFqn = adoptionResultFqn(source);
+        String adoptedFqn = adoptionResultFqn(adopted);
+        EdtMetadataService.CommittedExport export = null;
+        try {
+            if (requiresTypedRootLink) {
+                export = linkAdoptedCommandInterfaceObject(extensionProject, adopted, adoptedFqn);
+            }
+        } catch (RuntimeException e) {
+            throw new MetadataOperationException(MetadataOperationCode.EXTENSION_ADOPT_INCOMPLETE,
+                    "Adoption committed. Typed extension reference is unconfirmed for " + adoptedFqn
+                            + ". Retry adoption with update_if_exists=false to repair the missing link: " + e.getMessage(),
+                    true, e);
+        }
         return new ExtensionAdoptObjectResult(
-                extensionProject.getProject().getName(),
-                effectiveBaseProjectName,
-                sourceFqn,
-                adoptedFqn,
-                adopted.eClass().getName(),
-                safe(adopted.getName()),
-                alreadyAdopted,
-                updated);
+                extensionProject.getProject().getName(), effectiveBaseProjectName, sourceFqn, adoptedFqn,
+                adopted.eClass().getName(), safe(adopted.getName()), alreadyAdopted, updated, repairOnly, export);
+    }
+
+    private ExtensionAdoptObjectResult adoptFormAttribute(ExtensionAdoptObjectRequest request,
+            IExtensionProject extensionProject, String baseProject, Configuration baseConfiguration,
+            String sourceReference, int separator) {
+        MdObject owner = resolveByFqn(baseConfiguration, sourceReference.substring(0, separator));
+        String name = sourceReference.substring(separator + ".FormAttribute.".length());
+        if (!(owner instanceof BasicForm basicForm) || !(basicForm.getForm() instanceof Form form)) {
+            throw new MetadataOperationException(MetadataOperationCode.METADATA_NOT_FOUND,
+                    "Source managed form not found: " + sourceReference, false);
+        }
+        FormAttribute source = form.getAttributes().stream()
+                .filter(attribute -> name.equalsIgnoreCase(attribute.getName()))
+                .findFirst().orElseThrow(() -> new MetadataOperationException(
+                        MetadataOperationCode.METADATA_NOT_FOUND, "Source form attribute not found: " + sourceReference,
+                        false));
+        var adopter = gateway.getModelObjectAdopter();
+        boolean alreadyAdopted = adopter.isAdopted(source, extensionProject);
+        if (alreadyAdopted && !request.shouldUpdateIfExists()) {
+            throw new MetadataOperationException(MetadataOperationCode.EXTENSION_ADOPT_CONFLICT,
+                    "Form attribute already adopted: " + sourceReference, false);
+        }
+        FormAttribute adopted;
+        try {
+            var progress = new NullProgressMonitor();
+            adopted = alreadyAdopted ? adopter.updateAdopted(source, extensionProject, progress)
+                    : adopter.adoptAndAttach(source, extensionProject, progress);
+        } catch (CoreException | RuntimeException failure) {
+            throw new MetadataOperationException(MetadataOperationCode.EDT_TRANSACTION_FAILED,
+                    "Failed to adopt form attribute: " + failure.getMessage(), false, failure);
+        }
+        if (adopted == null) {
+            adopted = adopter.getAdopted(source, extensionProject);
+        }
+        if (adopted == null) {
+            throw new MetadataOperationException(MetadataOperationCode.EXTENSION_ADOPT_INCOMPLETE,
+                    "Cannot confirm adopted form attribute: " + sourceReference, true);
+        }
+        return new ExtensionAdoptObjectResult(extensionProject.getProject().getName(), baseProject,
+                sourceReference, sourceReference, "FormAttribute", adopted.getName(), alreadyAdopted,
+                alreadyAdopted, false, null);
+    }
+
+    private static boolean supportsTypedRootLink(MdObject object) {
+        return object instanceof CommonCommand || object instanceof CommandGroup || object instanceof Subsystem;
+    }
+
+    private static boolean hasTypedRootLink(Configuration configuration, MdObject object) {
+        return configuration != null && (object instanceof CommonCommand command
+                && configuration.getCommonCommands().contains(command)
+                || object instanceof CommandGroup group && configuration.getCommandGroups().contains(group)
+                || object instanceof Subsystem subsystem && configuration.getSubsystems().contains(subsystem));
+    }
+
+    static boolean needsCommandInterfaceLink(Configuration configuration, MdObject adopted) {
+        return configuration != null && adopted != null && configuration.getContent().contains(adopted)
+                && supportsTypedRootLink(adopted) && !hasTypedRootLink(configuration, adopted);
+    }
+
+    static void completeCommandInterfaceLink(Configuration root, MdObject object) {
+        if (root == null || object == null || !root.getContent().contains(object)) {
+            throw new MetadataOperationException(MetadataOperationCode.EDT_TRANSACTION_FAILED,
+                    "Adopted object is unavailable in the extension transaction", true);
+        }
+        if (object instanceof CommonCommand command && !root.getCommonCommands().contains(command)) {
+            root.getCommonCommands().add(command);
+        } else if (object instanceof CommandGroup group && !root.getCommandGroups().contains(group)) {
+            root.getCommandGroups().add(group);
+        } else if (object instanceof Subsystem subsystem && !root.getSubsystems().contains(subsystem)) {
+            root.getSubsystems().add(subsystem);
+        }
+    }
+
+    private EdtMetadataService.CommittedExport linkAdoptedCommandInterfaceObject(IExtensionProject extensionProject,
+            MdObject adopted, String fqn) {
+        Configuration configuration = extensionProject.getConfiguration();
+        if (hasTypedRootLink(configuration, adopted)) {
+            return null;
+        }
+        if (!needsCommandInterfaceLink(configuration, adopted)) {
+            throw new MetadataOperationException(MetadataOperationCode.EXTENSION_ADOPT_INCOMPLETE,
+                    "Cannot confirm adopted root content for " + fqn, true);
+        }
+        // These links live in the configuration descriptor. Export that root explicitly.
+        return new EdtMetadataService(gateway).mutateTopObjectAndReportExport(extensionProject.getProject().getName(),
+                "Configuration", tx -> completeCommandInterfaceLink(tx.toTransactionObject(configuration),
+                        tx.toTransactionObject(adopted)));
     }
 
     public ExtensionSetPropertyStateResult setPropertyState(ExtensionSetPropertyStateRequest request) {
@@ -169,7 +279,7 @@ public class EdtExtensionService {
                         "Cannot access configuration in BM transaction", false); //$NON-NLS-1$
             }
 
-            MdObject source = findSourceObject(txConfiguration, sourceRef);
+            MdObject source = resolveStateSource(txConfiguration, sourceRef);
             if (source == null) {
                 throw new MetadataOperationException(
                         MetadataOperationCode.METADATA_NOT_FOUND,
@@ -218,6 +328,15 @@ public class EdtExtensionService {
         return resultHolder.value;
     }
 
+    MdObject resolveStateSource(Configuration configuration, String sourceRef) {
+        if ("Configuration".equalsIgnoreCase(sourceRef) //$NON-NLS-1$
+                || (configuration.getName() != null
+                    && ("Configuration." + configuration.getName()).equalsIgnoreCase(sourceRef))) { //$NON-NLS-1$
+            return configuration;
+        }
+        return findSourceObject(configuration, sourceRef);
+    }
+
     public ExtensionCreateProjectResult createProject(ExtensionCreateProjectRequest request) {
         request.validate();
         gateway.ensureExtensionRuntimeAvailable();
@@ -244,8 +363,16 @@ public class EdtExtensionService {
                     MetadataOperationCode.PROJECT_NOT_FOUND,
                     "Base project is not a V8 project: " + baseProjectName, false); //$NON-NLS-1$
         }
+        Configuration baseConfiguration = gateway.getConfigurationProvider().getConfiguration(baseProject);
+        if (baseConfiguration == null) {
+            throw new MetadataOperationException(
+                    MetadataOperationCode.METADATA_NOT_FOUND,
+                    "Base configuration is unavailable for project: " + baseProjectName, false); //$NON-NLS-1$
+        }
 
         Version version = request.effectiveVersion(baseV8Project.getVersion());
+        CompatibilityMode compatibilityMode = request.resolveCompatibilityMode(
+                version, baseConfiguration.getCompatibilityMode());
         Path defaultContainer = Path.of(baseProject.getLocation().toOSString()).getParent();
         if (defaultContainer == null) {
             defaultContainer = Path.of(baseProject.getWorkspace().getRoot().getLocation().toOSString());
@@ -253,12 +380,15 @@ public class EdtExtensionService {
         Path projectPath = request.effectiveProjectPath(defaultContainer);
 
         Configuration configuration = MdClassFactory.eINSTANCE.createConfiguration();
+        configuration.setUuid(UUID.randomUUID());
+        configuration.setObjectBelonging(ObjectBelonging.ADOPTED);
+        configuration.getContainedObjects().addAll(EcoreUtil.copyAll(baseConfiguration.getContainedObjects()));
+        configuration.getContainedObjects().forEach(object -> object.setObjectId(UUID.randomUUID()));
+        configuration.setCompatibilityMode(baseConfiguration.getCompatibilityMode());
+        configuration.setScriptVariant(baseConfiguration.getScriptVariant());
         configuration.setName(request.effectiveConfigurationName());
         configuration.setConfigurationExtensionPurpose(request.effectivePurpose());
-        CompatibilityMode compatibilityMode = request.effectiveCompatibilityMode();
-        if (compatibilityMode != null) {
-            configuration.setConfigurationExtensionCompatibilityMode(compatibilityMode);
-        }
+        configuration.setConfigurationExtensionCompatibilityMode(compatibilityMode);
 
         IProject createdProject;
         try {
@@ -300,7 +430,7 @@ public class EdtExtensionService {
                         : request.effectivePurpose().name(),
                 createdConfiguration != null && createdConfiguration.getConfigurationExtensionCompatibilityMode() != null
                         ? createdConfiguration.getConfigurationExtensionCompatibilityMode().name()
-                        : (compatibilityMode != null ? compatibilityMode.name() : "")); //$NON-NLS-1$
+                        : compatibilityMode.name());
     }
 
     public ExtensionProjectsResult listProjects(ExtensionListProjectsRequest request) {
@@ -452,47 +582,11 @@ public class EdtExtensionService {
     }
 
     private List<MdObject> collectKnownTopLevelObjects(Configuration configuration) {
-        List<MdObject> all = new ArrayList<>();
-        all.addAll(configuration.getCatalogs());
-        all.addAll(configuration.getDocuments());
-        all.addAll(configuration.getInformationRegisters());
-        all.addAll(configuration.getAccumulationRegisters());
-        all.addAll(configuration.getAccountingRegisters());
-        all.addAll(configuration.getCalculationRegisters());
-        all.addAll(configuration.getCommonModules());
-        all.addAll(configuration.getEnums());
-        all.addAll(configuration.getReports());
-        all.addAll(configuration.getDataProcessors());
-        all.addAll(configuration.getConstants());
-        all.addAll(configuration.getSubsystems());
-        all.addAll(configuration.getRoles());
-        all.addAll(configuration.getCommonCommands());
-        all.addAll(configuration.getCommonForms());
-        all.addAll(configuration.getCommonTemplates());
-        all.addAll(configuration.getCommonPictures());
-        all.addAll(configuration.getScheduledJobs());
-        all.addAll(configuration.getDefinedTypes());
-        all.addAll(configuration.getDocumentJournals());
-        all.addAll(configuration.getDocumentNumerators());
-        all.addAll(configuration.getChartsOfAccounts());
-        all.addAll(configuration.getChartsOfCharacteristicTypes());
-        all.addAll(configuration.getChartsOfCalculationTypes());
-        all.addAll(configuration.getExchangePlans());
-        all.addAll(configuration.getBusinessProcesses());
-        all.addAll(configuration.getTasks());
-        all.addAll(configuration.getSequences());
-        all.addAll(configuration.getFunctionalOptions());
-        all.addAll(configuration.getFunctionalOptionsParameters());
-        all.addAll(configuration.getSessionParameters());
-        all.addAll(configuration.getSettingsStorages());
-        all.addAll(configuration.getXDTOPackages());
-        all.addAll(configuration.getWsReferences());
-        all.addAll(configuration.getWebServices());
-        all.addAll(configuration.getHttpServices());
-        all.addAll(configuration.getIntegrationServices());
-        all.addAll(configuration.getExternalDataSources());
-        all.addAll(configuration.getEventSubscriptions());
-        return all;
+        List<MdObject> objects = new ArrayList<>();
+        for (MetadataKind kind : MetadataKind.values()) {
+            objects.addAll(MetadataConfigurationCollections.topLevelForKind(configuration, kind));
+        }
+        return objects;
     }
 
     private MdObject findSourceObject(Configuration configuration, String sourceRef) {
@@ -576,6 +670,7 @@ public class EdtExtensionService {
             case "constant", "константа" -> configuration.getConstants(); //$NON-NLS-1$ //$NON-NLS-2$
             case "subsystem", "подсистема" -> configuration.getSubsystems(); //$NON-NLS-1$ //$NON-NLS-2$
             case "role", "роль" -> configuration.getRoles(); //$NON-NLS-1$ //$NON-NLS-2$
+            case "commandgroup", "группакоманд" -> configuration.getCommandGroups(); //$NON-NLS-1$ //$NON-NLS-2$
             case "commoncommand", "общаякоманда" -> configuration.getCommonCommands(); //$NON-NLS-1$ //$NON-NLS-2$
             case "commonform", "общаяформа" -> configuration.getCommonForms(); //$NON-NLS-1$ //$NON-NLS-2$
             case "commontemplate", "общиймокет", "общиймакет" -> configuration.getCommonTemplates(); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
@@ -603,7 +698,7 @@ public class EdtExtensionService {
             case "bot", "бот" -> configuration.getBots(); //$NON-NLS-1$ //$NON-NLS-2$
             case "externdatasource", "externaldatasource", "внешнийисточникданных" -> configuration.getExternalDataSources(); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
             case "eventsubscription", "подписканасобытие" -> configuration.getEventSubscriptions(); //$NON-NLS-1$ //$NON-NLS-2$
-            default -> Collections.emptyList();
+            default -> registeredTopLevelObjects(configuration, type);
         };
         for (MdObject object : topLevel) {
             if (object != null && name.equalsIgnoreCase(safe(object.getName()))) {
@@ -611,6 +706,14 @@ public class EdtExtensionService {
             }
         }
         return null;
+    }
+
+    private List<? extends MdObject> registeredTopLevelObjects(Configuration configuration, String type) {
+        try {
+            return MetadataConfigurationCollections.topLevelForKind(configuration, MetadataKind.fromString(type));
+        } catch (MetadataOperationException unsupportedKind) {
+            return List.of();
+        }
     }
 
     private MdObject findNestedChild(MdObject parent, String marker, String childName) {
@@ -743,6 +846,15 @@ public class EdtExtensionService {
             }
         }
         return ""; //$NON-NLS-1$
+    }
+
+    private String adoptionResultFqn(MdObject object) {
+        if (object instanceof BasicForm && object.eContainer() instanceof MdObject owner
+                && !(owner instanceof Configuration)) {
+            return safeFqn(owner, owner.eClass().getName(), safe(owner.getName()))
+                    + ".Form." + safe(object.getName()); //$NON-NLS-1$
+        }
+        return safeFqn(object, object.eClass().getName(), safe(object.getName()));
     }
 
     private String safeFqn(EObject object, String kind, String name) {

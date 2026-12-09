@@ -23,7 +23,27 @@ public class EdtDcsServiceExternalTemplateContractTest {
         String source = Files.readString(servicePath());
 
         assertTrue(source.contains("Template.dcs")); //$NON-NLS-1$
+        assertTrue(source.contains("http://v8.1c.ru/8.1/data-composition-system/schema")); //$NON-NLS-1$
         assertTrue(source.contains("http://g5.1c.ru/v8/dt/data-composition-system/schema")); //$NON-NLS-1$
+    }
+
+    /** Source contract for assignment order. Native runs verify persisted UUID, reopen and export. */
+    @Test
+    public void newTemplateAssignsUuidBeforeAttachSourceContract() throws Exception {
+        String source = Files.readString(servicePath());
+        assertTrue(source.contains("import java.util.UUID;")); //$NON-NLS-1$
+        int methodStart = source.indexOf("public DcsCreateMainSchemaResult createMainSchema("); //$NON-NLS-1$
+        int methodEnd = source.indexOf("public DcsUpsertQueryDatasetResult", methodStart); //$NON-NLS-1$
+        assertTrue(methodStart >= 0 && methodEnd > methodStart);
+        String method = source.substring(methodStart, methodEnd);
+        int branchStart = method.indexOf("if (template == null) {"); //$NON-NLS-1$
+        int branchEnd = method.indexOf("} else if", branchStart); //$NON-NLS-1$
+        assertTrue(branchStart >= 0 && branchEnd > branchStart);
+        String branch = method.substring(branchStart, branchEnd);
+        int created = branch.indexOf("template = MdClassFactory.eINSTANCE.createTemplate();"); //$NON-NLS-1$
+        int assigned = branch.indexOf("template.setUuid(UUID.randomUUID());"); //$NON-NLS-1$
+        int attached = branch.indexOf("templates.templates().add(template);"); //$NON-NLS-1$
+        assertTrue(created >= 0 && assigned > created && attached > assigned);
     }
 
     private static Path servicePath() {

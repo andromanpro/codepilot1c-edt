@@ -96,6 +96,72 @@ public class SpreadsheetTemplateWriterTest
     }
 
     @Test
+    public void updatesSelectedTranslationsWithoutChangingTemplateFill()
+    {
+        SpreadsheetDocument doc = newDocument();
+        assertFalse(SpreadsheetTemplateWriter.apply(doc, json("""
+            {"cells":[{"row":1,"col":2,"text":"VAT [Rate]","bold":true}]}
+            """)).hasError());
+        Cell original = cellAt(doc, 1, 2);
+        original.getText().getContent().put("ru", "НДС [Rate]");
+        original.getText().getContent().put("en", "VAT [Rate]");
+        original.getText().getContent().put("de", "MwSt. [Rate]");
+        formatOf(doc, original).setFillType(FillType.TEMPLATE);
+        int originalFormat = original.getFormatIndex();
+
+        Result result = SpreadsheetTemplateWriter.apply(doc, json("""
+            {"cells":[{"row":1,"col":2,"text_by_language":{
+                "ru":"НДС включён [Rate]","en":"VAT included [Rate]"
+            }}]}
+            """));
+
+        assertFalse(result.error, result.hasError());
+        assertEquals("НДС включён [Rate]", original.getText().getContent().get("ru"));
+        assertEquals("VAT included [Rate]", original.getText().getContent().get("en"));
+        assertEquals("MwSt. [Rate]", original.getText().getContent().get("de"));
+        assertEquals("VAT [Rate]", original.getText().getContent().get("#"));
+        assertEquals(originalFormat, original.getFormatIndex());
+        assertEquals(FillType.TEMPLATE, formatOf(doc, original).getFillType());
+    }
+
+    @Test
+    public void refusesAmbiguousOrInvalidLocalizedTextBeforeWriting()
+    {
+        SpreadsheetDocument doc = newDocument();
+        String[] invalidCells = {
+            "\"text_by_language\":{\"ru\":\"Title\"},\"text\":\"Other\"",
+            "\"text_by_language\":{\"ru\":\"Title\"},\"parameter\":\"Amount\"",
+            "\"text_by_language\":{\"ru\":1}",
+            "\"text_by_language\":{\" \":\"Title\"}",
+            "\"text_by_language\":{}"
+        };
+        for (String invalidCell : invalidCells)
+        {
+            Result result = SpreadsheetTemplateWriter.apply(doc, json("""
+                {"cells":[{"row":0,"col":0,"text":"Valid"},{"row":0,"col":1,%s}]}
+                """.formatted(invalidCell)));
+            assertTrue(result.hasError());
+            assertTrue(doc.getRows().isEmpty());
+        }
+    }
+
+    @Test
+    public void testTextCellUsesTheConfiguredDefaultLanguageForRuntime()
+    {
+        SpreadsheetDocument doc = newDocument();
+        var languages = MoxelFactory.eINSTANCE.createLanguageSettings();
+        languages.setDefaultLanguage("en");
+        doc.setLanguageSettings(languages);
+
+        Result result = SpreadsheetTemplateWriter.apply(doc,
+            json("{\"cells\":[{\"row\":0,\"col\":0,\"text\":\"Total\"}]}"));
+        assertFalse(result.error, result.hasError());
+        var content = cellAt(doc, 0, 0).getText().getContent();
+        assertEquals("Total", content.get("en"));
+        assertEquals("Total", content.get("#"));
+    }
+
+    @Test
     public void testTextCellUsesNeutralKeyWhenNoLanguage()
     {
         SpreadsheetDocument doc = newDocument();

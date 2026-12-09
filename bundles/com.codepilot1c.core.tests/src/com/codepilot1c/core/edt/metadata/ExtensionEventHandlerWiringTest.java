@@ -436,10 +436,10 @@ public class ExtensionEventHandlerWiringTest {
     private List<String> applyFormModelOperations(Form formModel, List<Map<String, Object>> operations)
             throws NoSuchMethodException, IllegalAccessException, InvocationTargetException {
         Method method = EdtMetadataService.class.getDeclaredMethod(
-                "applyFormModelOperations", Form.class, List.class, List.class); //$NON-NLS-1$
+                "applyFormModelOperations", Form.class, List.class, List.class, com._1c.g5.v8.dt.metadata.mdclass.Configuration.class); //$NON-NLS-1$
         method.setAccessible(true);
         try {
-            return (List<String>) method.invoke(service, formModel, operations, new ArrayList<>());
+            return (List<String>) method.invoke(service, formModel, operations, new ArrayList<>(), null);
         } catch (InvocationTargetException e) {
             if (e.getCause() instanceof RuntimeException runtimeException) {
                 throw runtimeException;

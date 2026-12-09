@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,6 +28,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import com.codepilot1c.core.logging.VibeLogger;
 
@@ -42,6 +44,8 @@ import com.codepilot1c.core.logging.VibeLogger;
  * <ul>
  *   <li>Up to 4 jobs run in parallel on daemon threads named
  *       {@code codepilot1c-bg-job-N}.</li>
+ *   <li>Infobase/native-host jobs use a separate single worker to avoid parallel native
+ *       rebuild/reload pressure on the EDT model and UI. Both queues are bounded (16).</li>
  *   <li>Submission queue is bounded (16). When saturated the executor
  *       rejects new work via {@link RejectedExecutionException}; callers
  *       should surface a structured error rather than blocking.</li>
@@ -69,6 +73,7 @@ public final class BackgroundJobRegistry {
     private static final int QUEUE_CAPACITY = 16;
     private static final Duration CLEANUP_INTERVAL = Duration.ofMinutes(5);
     private static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(5);
+    private static final ThreadLocal<JobRecord> RUNNING_JOB = new ThreadLocal<>();
 
     private static final VibeLogger.CategoryLogger LOG =
             VibeLogger.forClass(BackgroundJobRegistry.class);
@@ -87,10 +92,22 @@ public final class BackgroundJobRegistry {
     private final ConcurrentMap<String, JobRecord> jobs = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Instant> expiredJobs = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor executor;
+    private final ThreadPoolExecutor heavyExecutor;
+    private final ThreadPoolExecutor uiRunExecutor;
     private final ScheduledExecutorService cleaner;
+    private final java.util.function.Supplier<DeliveryJobReceipts> deliveryReceipts;
     private volatile Clock clock = Clock.systemUTC();
 
     private BackgroundJobRegistry() {
+        this(() -> {
+            var plugin = com.codepilot1c.core.internal.VibeCorePlugin.getDefault();
+            return plugin == null ? null : new DeliveryJobReceipts(
+                    plugin.getStateLocation().toFile().toPath().resolve("delivery-receipts"));
+        });
+    }
+
+    private BackgroundJobRegistry(java.util.function.Supplier<DeliveryJobReceipts> deliveryReceipts) {
+        this.deliveryReceipts = deliveryReceipts;
         ThreadFactory workerFactory = new NamedDaemonThreadFactory("codepilot1c-bg-job"); //$NON-NLS-1$
         this.executor = new ThreadPoolExecutor(
                 MAX_CONCURRENT_JOBS,
@@ -100,6 +117,10 @@ public final class BackgroundJobRegistry {
                 new LinkedBlockingQueue<>(QUEUE_CAPACITY),
                 workerFactory,
                 new ThreadPoolExecutor.AbortPolicy());
+
+        this.heavyExecutor=new ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,new LinkedBlockingQueue<>(QUEUE_CAPACITY),new NamedDaemonThreadFactory("bridge-heavy-job"),new ThreadPoolExecutor.AbortPolicy());
+
+        this.uiRunExecutor=new ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,new LinkedBlockingQueue<>(QUEUE_CAPACITY),new NamedDaemonThreadFactory("bridge-ui-orchestrator"),new ThreadPoolExecutor.AbortPolicy());
 
         ThreadFactory cleanerFactory = new NamedDaemonThreadFactory("codepilot1c-bg-job-cleaner"); //$NON-NLS-1$
         this.cleaner = Executors.newSingleThreadScheduledExecutor(cleanerFactory);
@@ -117,7 +138,11 @@ public final class BackgroundJobRegistry {
      * @return a fresh registry instance owning its own executors
      */
     public static BackgroundJobRegistry createForTest() {
-        return new BackgroundJobRegistry();
+        return new BackgroundJobRegistry(() -> null);
+    }
+
+    static BackgroundJobRegistry createForTest(DeliveryJobReceipts deliveryReceipts) {
+        return new BackgroundJobRegistry(() -> deliveryReceipts);
     }
 
     /**
@@ -153,6 +178,15 @@ public final class BackgroundJobRegistry {
         String call(java.util.function.Consumer<java.util.Map<String, Object>> progress) throws Exception;
     }
 
+    public record ProgressContext(String jobId, Consumer<Map<String, Object>> publish) {}
+
+    public static ProgressContext currentProgress(String expectedKind) {
+        JobRecord record = RUNNING_JOB.get();
+        return record != null && expectedKind.equals(record.kind)
+                ? new ProgressContext(record.jobId, record::setProgress)
+                : null;
+    }
+
     /** Stage snapshots belong to the same bounded/expiring job record as the result. */
     public String startJob(String kind, ProgressWork work) {
         Objects.requireNonNull(kind, "kind"); //$NON-NLS-1$
@@ -167,7 +201,7 @@ public final class BackgroundJobRegistry {
         jobs.put(jobId, record);
         LOG.info("Submitting background job %s (kind=%s)", jobId, kind); //$NON-NLS-1$
         try {
-            executor.execute(() -> runJob(record, () -> work.call(record::setProgress)));
+            (uiRunJob(kind)?uiRunExecutor:heavyJob(kind)?heavyExecutor:executor).execute(() -> runJob(record, () -> work.call(record::setProgress)));
         } catch (RejectedExecutionException e) {
             // Queue saturated or executor shutting down: remove the record
             // and propagate so callers can return a structured error.
@@ -193,9 +227,29 @@ public final class BackgroundJobRegistry {
      * @param jobId job id returned from {@link #startJob(String, Callable)}
      * @return optional job status snapshot
      */
+    public boolean hasActiveJobs() {
+        return jobs.values().stream().anyMatch(job -> job.state == JobState.PENDING || job.state == JobState.RUNNING);
+    }
+
     public java.util.Map<String, Object> getProgress(String jobId) {
         JobRecord record = jobs.get(jobId);
         return record == null ? java.util.Map.of() : record.progress;
+    }
+
+    /** Notification-based terminal wait. Timeout never changes or cancels work. */
+    public Optional<JobStatus> awaitStatus(String jobId, int timeoutMs) throws InterruptedException {
+        if (timeoutMs < 0 || timeoutMs > 25000) throw new IllegalArgumentException("timeout_ms must be 0..25000");
+        JobRecord record = jobs.get(jobId);
+        if (record == null) return getStatus(jobId);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        synchronized (record) {
+            while (record.state == JobState.PENDING || record.state == JobState.RUNNING) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) break;
+                TimeUnit.NANOSECONDS.timedWait(record, left);
+            }
+            return Optional.of(record.snapshot());
+        }
     }
 
     public Optional<JobStatus> getStatus(String jobId) {
@@ -203,7 +257,13 @@ public final class BackgroundJobRegistry {
             return Optional.empty();
         }
         JobRecord record = jobs.get(jobId);
-        return record == null ? Optional.empty() : Optional.of(record.snapshot());
+        return record == null ? recoverDelivery(jobId) : Optional.of(record.snapshot());
+    }
+
+    /** Observe the retained job without blocking a caller thread or granting cancellation. */
+    public Optional<java.util.concurrent.CompletableFuture<JobStatus>> completion(String jobId) {
+        JobRecord record = jobId == null ? null : jobs.get(jobId);
+        return record == null ? Optional.empty() : Optional.of(record.completion.copy());
     }
 
     /**
@@ -226,7 +286,7 @@ public final class BackgroundJobRegistry {
         if (expiredAt != null) {
             return JobLookup.expired(expiredAt);
         }
-        return JobLookup.unknown();
+        return recoverDelivery(jobId).map(JobLookup::present).orElseGet(JobLookup::unknown);
     }
 
     /**
@@ -312,10 +372,17 @@ public final class BackgroundJobRegistry {
             Thread.currentThread().interrupt();
             executor.shutdownNow();
         }
+        try {heavyExecutor.shutdown();if(!heavyExecutor.awaitTermination(SHUTDOWN_GRACE.toMillis(),TimeUnit.MILLISECONDS))heavyExecutor.shutdownNow();}
+        catch(InterruptedException e){Thread.currentThread().interrupt();heavyExecutor.shutdownNow();}
+        try {uiRunExecutor.shutdown();if(!uiRunExecutor.awaitTermination(SHUTDOWN_GRACE.toMillis(),TimeUnit.MILLISECONDS))uiRunExecutor.shutdownNow();}
+        catch(InterruptedException e){Thread.currentThread().interrupt();uiRunExecutor.shutdownNow();}
         // Free memory so stale JobRecord state can't survive a bundle reload.
         jobs.clear();
         expiredJobs.clear();
     }
+
+    static boolean uiRunJob(String kind){return kind!=null&&kind.startsWith("ui-run");}
+    static boolean heavyJob(String kind){return kind!=null&&(kind.startsWith("infobase-")||kind.startsWith("native-host-")||kind.startsWith("runtime-preparation")||kind.equals("run_yaxunit_tests"));}
 
     private void enforceMaxJobs() {
         if (jobs.size() < MAX_JOBS) {
@@ -342,15 +409,50 @@ public final class BackgroundJobRegistry {
         }
     }
 
+    private static String failureLogDetail(String kind, Throwable error) {
+        return "vanessa-runtime-action".equals(kind)?"details omitted: sensitive runtime action":String.valueOf(error.getMessage());
+    }
+
     private void runJob(JobRecord record, Callable<String> work) {
         record.markRunning(clock.instant());
+        Runnable finishDiagnostic=com.codepilot1c.core.edt.development.UiLagMonitor.track("job:"+record.kind);
+        RUNNING_JOB.set(record);
         try {
             String result = work.call();
-            record.markDone(result, clock.instant());
+            Instant finished = clock.instant();
+            persistDelivery(record, JobState.DONE, result, finished);
+            record.markDone(result, finished);
         } catch (Exception | LinkageError e) {
-            LOG.warn("Background job %s failed: %s", record.jobId, e.getMessage()); //$NON-NLS-1$
+            LOG.warn("Background job %s failed: %s", record.jobId, failureLogDetail(record.kind, e)); //$NON-NLS-1$
+            Instant finished = clock.instant();
+            persistDelivery(record, JobState.FAILED, null, finished);
             record.markFailed(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
-                    clock.instant());
+                    finished);
+        } finally {
+            RUNNING_JOB.remove();
+            finishDiagnostic.run();
+        }
+    }
+
+    private void persistDelivery(JobRecord record, JobState state, String result, Instant finished) {
+        if (!DeliveryJobReceipts.supports(record.kind)) return;
+        try {
+            var receipts = deliveryReceipts.get();
+            if (receipts != null) receipts.save(record.jobId, record.kind, record.submittedAt, record.startedAt,
+                    finished, state, result);
+        } catch (Exception | LinkageError failure) {
+            LOG.warn("Durable receipt unavailable for delivery %s (%s)", record.jobId, failure.getClass().getSimpleName());
+        }
+    }
+
+    private Optional<JobStatus> recoverDelivery(String jobId) {
+        if (expiredJobs.containsKey(jobId)) return Optional.empty();
+        try {
+            var receipts = deliveryReceipts.get();
+            return receipts == null ? Optional.empty() : receipts.load(jobId, clock.instant());
+        } catch (Exception | LinkageError failure) {
+            LOG.warn("Unable to read a durable delivery receipt (%s)", failure.getClass().getSimpleName());
+            return Optional.empty();
         }
     }
 
@@ -471,7 +573,16 @@ public final class BackgroundJobRegistry {
 
     private static final class JobRecord {
         private volatile java.util.Map<String, Object> progress = java.util.Map.of();
-        void setProgress(java.util.Map<String, Object> value) { progress = java.util.Map.copyOf(value); }
+        synchronized void setProgress(Map<String, Object> value) {
+            var next = new java.util.LinkedHashMap<>(value);
+            var prior = new java.util.LinkedHashMap<>(progress);
+            prior.remove("updated_at");
+            next.remove("updated_at");
+            if (!prior.equals(next)) {
+                next.putIfAbsent("updated_at", Instant.now().toString());
+                progress = Map.copyOf(next);
+            }
+        }
         private final String jobId;
         private final String kind;
         private final Instant submittedAt;
@@ -480,6 +591,7 @@ public final class BackgroundJobRegistry {
         private volatile Instant finishedAt;
         private volatile String result;
         private volatile String error;
+        private final java.util.concurrent.CompletableFuture<JobStatus> completion = new java.util.concurrent.CompletableFuture<>();
 
         JobRecord(String jobId, String kind, Instant submittedAt) {
             this.jobId = jobId;
@@ -495,16 +607,25 @@ public final class BackgroundJobRegistry {
             }
         }
 
-        synchronized void markDone(String result, Instant now) {
-            state = JobState.DONE;
-            this.result = result;
-            finishedAt = now;
+        void markDone(String result, Instant now) {
+            settle(JobState.DONE, result, null, now);
         }
 
-        synchronized void markFailed(String error, Instant now) {
-            state = JobState.FAILED;
-            this.error = error;
-            finishedAt = now;
+        void markFailed(String error, Instant now) {
+            settle(JobState.FAILED, null, error, now);
+        }
+
+        private void settle(JobState terminal, String result, String error, Instant now) {
+            JobStatus finalStatus;
+            synchronized (this) {
+                state = terminal;
+                this.result = result;
+                this.error = error;
+                finishedAt = now;
+                finalStatus = snapshot();
+                notifyAll();
+            }
+            completion.complete(finalStatus);
         }
 
         synchronized JobStatus snapshot() {
@@ -537,6 +658,7 @@ public final class BackgroundJobRegistry {
         public Thread newThread(Runnable runnable) {
             Thread thread = new Thread(runnable, prefix + "-" + counter.incrementAndGet()); //$NON-NLS-1$
             thread.setDaemon(true);
+            thread.setPriority(Thread.MIN_PRIORITY);
             return thread;
         }
     }

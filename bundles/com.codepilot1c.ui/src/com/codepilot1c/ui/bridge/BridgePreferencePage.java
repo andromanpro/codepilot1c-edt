@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.codepilot1c.ui.bridge;
+import java.lang.reflect.InvocationTargetException;
+import org.eclipse.jface.dialogs.ProgressMonitorDialog;
 import org.eclipse.jface.preference.PreferencePage;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.*;
@@ -29,6 +31,34 @@ public final class BridgePreferencePage extends PreferencePage implements IWorkb
  private void refresh(){status.setText(McpHostManager.getInstance().isRunning()?"Работает":"Остановлен");status.getParent().layout();}
  public boolean performOk(){
   if(token.getText().isBlank()){setErrorMessage("Задайте непустой токен MCP");return false;}
-  try{config.setEnabled(enabled.getSelection());config.setHttpEnabled(true);config.setBindAddress("127.0.0.1");config.setPort(port.getSelection());config.setBearerToken(token.getText());config.setAuthMode(McpHostConfig.AuthMode.BEARER_ONLY);config.setLlmEnabled(false);config.setExposedToolsFilter(tools.getText());McpHostConfigStore.getInstance().save(config);McpHostManager.getInstance().restart();setErrorMessage(null);return true;}catch(RuntimeException e){setErrorMessage(e.getMessage());return false;}
+  McpHostConfig updated = McpHostConfigStore.getInstance().loadStored();
+  updated.setEnabled(enabled.getSelection());
+  updated.setHttpEnabled(true);
+  updated.setBindAddress("127.0.0.1");
+  updated.setPort(port.getSelection());
+  updated.setBearerToken(token.getText());
+  updated.setAuthMode(McpHostConfig.AuthMode.BEARER_ONLY);
+  updated.setLlmEnabled(false);
+  updated.setExposedToolsFilter(tools.getText());
+  try {
+   new ProgressMonitorDialog(getShell()).run(true, false, monitor -> {
+    try {
+     McpHostManager.getInstance().applyConfiguration(updated);
+    } catch (RuntimeException failure) {
+     throw new InvocationTargetException(failure);
+    }
+   });
+   config = updated;
+   setErrorMessage(null);
+   refresh();
+   return true;
+  } catch (InvocationTargetException failure) {
+   setErrorMessage(failure.getCause().getMessage());
+  } catch (InterruptedException interrupted) {
+   Thread.currentThread().interrupt();
+   setErrorMessage("Применение параметров MCP прервано.");
+  }
+  refresh();
+  return false;
  }
 }

@@ -6,6 +6,7 @@ package com.codepilot1c.core.tools.gsd;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeFalse;
 
 import java.nio.file.Path;
 import java.text.Normalizer;
@@ -19,7 +20,9 @@ import com.codepilot1c.core.tools.gsd.GsdProjectIdentityResolver.ProjectIdentity
 /** Security and regression tests for GSD execution path identity resolution. */
 public class GsdProjectIdentityResolverTest {
 
-    private static final Path ARTEL = Path.of("/edt/projects/exten_artel"); //$NON-NLS-1$
+    private static final Path PHYSICAL_ROOT = Path.of(System.getProperty("java.io.tmpdir"))
+            .toAbsolutePath().resolve("gsd-project-identity-fixture");
+    private static final Path ARTEL = PHYSICAL_ROOT.resolve("exten_artel");
     private static final ProjectIdentity ARTEL_IDENTITY =
             new ProjectIdentity("ДО.Артель", ARTEL); //$NON-NLS-1$
 
@@ -52,7 +55,7 @@ public class GsdProjectIdentityResolverTest {
 
     @Test
     public void siblingWorkspaceProjectFails() {
-        ProjectIdentity base = new ProjectIdentity("ДО", Path.of("/edt/projects/do")); //$NON-NLS-1$ //$NON-NLS-2$
+        ProjectIdentity base = new ProjectIdentity("ДО", PHYSICAL_ROOT.resolve("do")); //$NON-NLS-1$
         assertIdentityFailure("/workspace/ДО", ARTEL.toString(), //$NON-NLS-1$
                 List.of(base, ARTEL_IDENTITY));
     }
@@ -96,13 +99,13 @@ public class GsdProjectIdentityResolverTest {
     @Test
     public void capturedPhysicalTraversalDoesNotAuthorizeSafePhysicalPath() {
         assertCapturedTraversalFailure(ARTEL.toString(),
-                "/edt/projects/other/../exten_artel", List.of(ARTEL_IDENTITY)); //$NON-NLS-1$
+                PHYSICAL_ROOT.resolve("other/../exten_artel").toString(), List.of(ARTEL_IDENTITY));
     }
 
     @Test
     public void capturedHeadlessTraversalDoesNotAuthorizeSafeExactIdentity() {
-        assertCapturedTraversalFailure("/headless/exact", //$NON-NLS-1$
-                "/headless/other/../exact", List.of()); //$NON-NLS-1$
+        assertCapturedTraversalFailure(PHYSICAL_ROOT.resolve("exact").toString(),
+                PHYSICAL_ROOT.resolve("other/../exact").toString(), List.of());
     }
 
     @Test
@@ -144,7 +147,7 @@ public class GsdProjectIdentityResolverTest {
     public void unicodeCanonicalRussianProjectAliasPassesCaseSensitively() {
         String composedName = "ДО.Артель-Й"; //$NON-NLS-1$
         String decomposedName = Normalizer.normalize(composedName, Normalizer.Form.NFD);
-        Path location = Path.of("/edt/projects/russian-unicode"); //$NON-NLS-1$
+        Path location = PHYSICAL_ROOT.resolve("russian-unicode");
         ProjectIdentity identity = new ProjectIdentity(composedName, location);
 
         assertEquals(location.toString(), GsdProjectIdentityResolver.resolve(
@@ -155,7 +158,7 @@ public class GsdProjectIdentityResolverTest {
 
     @Test
     public void unicodeCanonicalEquivalenceDoesNotAuthorizeDifferentPhysicalPath() {
-        String composedPath = "/edt/projects/Проект-Й"; //$NON-NLS-1$
+        String composedPath = PHYSICAL_ROOT.resolve("Проект-Й").toString(); //$NON-NLS-1$
         String decomposedPath = Normalizer.normalize(composedPath, Normalizer.Form.NFD);
 
         assertIdentityFailure(decomposedPath, composedPath, List.of());
@@ -165,8 +168,8 @@ public class GsdProjectIdentityResolverTest {
     public void canonicallyEquivalentMultiProjectAliasesFailAsAmbiguous() {
         String composedName = "Проект-Й"; //$NON-NLS-1$
         String decomposedName = Normalizer.normalize(composedName, Normalizer.Form.NFD);
-        ProjectIdentity first = new ProjectIdentity(composedName, Path.of("/edt/projects/one")); //$NON-NLS-1$
-        ProjectIdentity second = new ProjectIdentity(decomposedName, Path.of("/edt/projects/two")); //$NON-NLS-1$
+        ProjectIdentity first = new ProjectIdentity(composedName, PHYSICAL_ROOT.resolve("one"));
+        ProjectIdentity second = new ProjectIdentity(decomposedName, PHYSICAL_ROOT.resolve("two"));
         String capturedAlias = "/workspace/" + composedName; //$NON-NLS-1$
 
         IdentityResolutionException failure = assertThrows(IdentityResolutionException.class,
@@ -179,7 +182,14 @@ public class GsdProjectIdentityResolverTest {
     @Test
     public void aliasWithoutMatchingCapturedWorkspaceProjectFails() {
         assertIdentityFailure("/workspace/ДО.Артель", //$NON-NLS-1$
-                "/edt/projects/missing", List.of(ARTEL_IDENTITY)); //$NON-NLS-1$
+                PHYSICAL_ROOT.resolve("missing").toString(), List.of(ARTEL_IDENTITY));
+    }
+
+    @Test
+    public void driveRelativeAliasCannotAuthorizeHeadlessExecution() {
+        String alias = "/workspace/ДО.Артель";
+        assumeFalse(Path.of(alias).isAbsolute());
+        assertIdentityFailure(alias, alias, List.of());
     }
 
     private static void assertIdentityFailure(

@@ -13,10 +13,18 @@ public record DcsUpsertQueryDatasetRequest(
         String query,
         String dataSource,
         Boolean autoFillAvailableFields,
-        Boolean useQueryGroupIfPossible
+        Boolean useQueryGroupIfPossible,
+        String expectedRevision
 ) {
 
+    public DcsUpsertQueryDatasetRequest(String projectName, String ownerFqn, String datasetName,
+            String query, String dataSource, Boolean autoFillAvailableFields, Boolean useQueryGroupIfPossible) {
+        this(projectName, ownerFqn, datasetName, query,
+                dataSource, autoFillAvailableFields, useQueryGroupIfPossible, null);
+    }
+
     public void validate() {
+        DcsRevision.parse(expectedRevision);
         if (projectName == null || projectName.isBlank()) {
             throw new MetadataOperationException(
                     MetadataOperationCode.KNOWLEDGE_REQUIRED,

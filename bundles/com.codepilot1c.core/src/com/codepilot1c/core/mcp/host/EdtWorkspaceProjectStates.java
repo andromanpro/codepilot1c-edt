@@ -9,12 +9,15 @@ package com.codepilot1c.core.mcp.host;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IWorkspace;
 import org.eclipse.core.resources.ResourcesPlugin;
+import org.eclipse.core.runtime.CoreException;
 
+import com._1c.g5.v8.dt.core.ICoreConstants;
 import com._1c.g5.v8.dt.core.platform.IDtProject;
 import com._1c.g5.v8.dt.core.platform.IDtProjectManager;
 import com._1c.g5.v8.dt.core.platform.IDerivedDataManagerProvider;
@@ -26,9 +29,12 @@ import com._1c.g5.v8.derived.IDerivedDataManager;
 /**
  * Truthful per-project readiness derived from the live 1C:EDT runtime.
  *
- * <p>The host reaches {@code ready=true} before any project is operational, so a client needs a
- * second axis to know whether a given project can already serve semantic work. The three states
- * are read from 1C:EDT itself rather than guessed:</p>
+ * <p>Entries cover open semantic EDT projects. A project already adopted as an {@link IDtProject}
+ * remains eligible. Before adoption, the SDK configuration, extension and external-object natures
+ * identify semantic projects. Confirmed generic projects are omitted. Classification failures
+ * propagate so the host cannot publish readiness from an incomplete project set.</p>
+ *
+ * <p>The three states are read from 1C:EDT itself:</p>
  *
  * <ul>
  * <li>{@code imported} - the project is open in the workspace but 1C:EDT has not adopted it as a
@@ -56,7 +62,15 @@ public final class EdtWorkspaceProjectStates implements Supplier<List<ProjectRea
 
     @Override
     public List<ProjectReadiness> get() {
-        IProject[] projects = workspaceProjects.get();
+        return readStates(workspaceProjects.get());
+    }
+
+    /** Reads only the requested project, without inspecting other workspace projects. */
+    public Optional<ProjectReadiness> readProject(IProject project) {
+        return readStates(new IProject[] {project}).stream().findFirst();
+    }
+
+    private List<ProjectReadiness> readStates(IProject[] projects) {
         if (projects == null || projects.length == 0) {
             return List.of();
         }
@@ -68,8 +82,16 @@ public final class EdtWorkspaceProjectStates implements Supplier<List<ProjectRea
             if (project == null || !project.isOpen()) {
                 continue;
             }
+            if (!project.isAccessible()) {
+                throw new IllegalStateException(
+                        "Cannot classify an inaccessible open project for semantic readiness"); //$NON-NLS-1$
+            }
+            IDtProject dtProject = dtProjectManager.getDtProject(project);
+            if (dtProject == null && !hasSemanticNature(project)) {
+                continue;
+            }
             states.add(new ProjectReadiness(project.getName(), state(dtProjectManager, v8ProjectManager,
-                    derivedDataManagerProvider, project)));
+                    derivedDataManagerProvider, project, dtProject)));
         }
         return List.copyOf(states);
     }
@@ -79,9 +101,19 @@ public final class EdtWorkspaceProjectStates implements Supplier<List<ProjectRea
         return workspace == null || workspace.getRoot() == null ? new IProject[0] : workspace.getRoot().getProjects();
     }
 
+    private static boolean hasSemanticNature(IProject project) {
+        try {
+            return project.hasNature(ICoreConstants.V8_CONFIGURATION_NATURE)
+                    || project.hasNature(ICoreConstants.V8_EXTENSION_NATURE)
+                    || project.hasNature(ICoreConstants.V8_EXTERNAL_OBJECTS_NATURE);
+        } catch (CoreException e) {
+            throw new IllegalStateException(
+                    "Cannot classify an EDT semantic project for readiness", e); //$NON-NLS-1$
+        }
+    }
+
     private static String state(IDtProjectManager dtProjectManager, IV8ProjectManager v8ProjectManager,
-            IDerivedDataManagerProvider derivedDataManagerProvider, IProject project) {
-        IDtProject dtProject = dtProjectManager.getDtProject(project);
+            IDerivedDataManagerProvider derivedDataManagerProvider, IProject project, IDtProject dtProject) {
         if (dtProject == null) {
             return "imported"; //$NON-NLS-1$
         }

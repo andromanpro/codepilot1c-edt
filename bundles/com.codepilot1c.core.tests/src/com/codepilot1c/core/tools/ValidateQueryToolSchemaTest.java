@@ -2,10 +2,16 @@ package com.codepilot1c.core.tools;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import com.codepilot1c.core.edt.ast.EdtAstErrorCode;
+import com.codepilot1c.core.edt.ast.EdtAstException;
+import com.codepilot1c.core.edt.ql.QlValidationRequest;
+import com.codepilot1c.core.edt.ql.QlValidationService;
+import com.codepilot1c.core.internal.HeadlessModeSignal;
 import com.codepilot1c.core.tools.bsl.ValidateQueryTool;
 
 public class ValidateQueryToolSchemaTest {
@@ -37,5 +43,18 @@ public class ValidateQueryToolSchemaTest {
     @Test
     public void hasDescription() {
         assertFalse(tool.getDescription().isBlank());
+    }
+
+    @Test
+    public void headlessValidationRejectsBeforeAccessingTheWorkspace() {
+        var headless = HeadlessModeSignal.activate();
+        try {
+            var error = assertThrows(EdtAstException.class, () -> new QlValidationService()
+                    .validate(new QlValidationRequest("sample", "SELECT 1", false)));
+            assertEquals(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE, error.getCode());
+            assertTrue(error.getMessage().contains("requires the EDT workbench"));
+        } finally {
+            headless.restore();
+        }
     }
 }

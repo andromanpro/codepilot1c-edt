@@ -51,7 +51,7 @@ public class OneCProcessInspectionServiceTest {
                 ibsrv   86151 alex   12u  IPv4 0x01      0t0  TCP *:1541 (LISTEN)
                 """);
 
-        OneCProcessInspectionService service = new OneCProcessInspectionService(new EmptyGateway(), runner);
+        OneCProcessInspectionService service = new OneCProcessInspectionService(new EmptyGateway(), runner, () -> false);
 
         List<OneCProcessSnapshot> snapshots = service.inspect();
 

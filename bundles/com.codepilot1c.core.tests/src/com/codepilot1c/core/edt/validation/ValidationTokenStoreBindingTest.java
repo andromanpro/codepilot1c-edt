@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +34,23 @@ public class ValidationTokenStoreBindingTest {
         assertEquals(MetadataOperationCode.INVALID_VALIDATION_TOKEN, failure.getCode());
         assertEquals(approved, store.consumeToken(token, ValidationOperation.CREATE_METADATA,
                 "Demo", approved)); //$NON-NLS-1$
+    }
+
+    @Test
+    public void omittedAndExplicitNullFieldsHaveDifferentPayloads() {
+        var store = new ValidationTokenStore();
+        Map<String, Object> approved = Map.of("operations", List.of(Map.of("op", "set_flags")));
+        var changedOperation = new LinkedHashMap<String, Object>();
+        changedOperation.put("op", "set_flags");
+        changedOperation.put("set_for_new_objects", null);
+        Map<String, Object> changed = Map.of("operations", List.of(changedOperation));
+        String token = store.issueToken(ValidationOperation.MUTATE_ROLE_RIGHTS, "Demo", approved).token();
+
+        var rejected = assertThrows(MetadataOperationException.class,
+                () -> store.consumeToken(token, ValidationOperation.MUTATE_ROLE_RIGHTS, "Demo", changed));
+
+        assertEquals(MetadataOperationCode.INVALID_VALIDATION_TOKEN, rejected.getCode());
+        assertEquals(approved, store.consumeToken(token, ValidationOperation.MUTATE_ROLE_RIGHTS, "Demo", approved));
     }
 
     @Test

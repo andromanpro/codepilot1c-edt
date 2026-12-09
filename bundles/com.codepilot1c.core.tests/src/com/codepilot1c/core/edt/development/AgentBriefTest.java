@@ -10,6 +10,20 @@ public class AgentBriefTest {
         r.put("managed",Map.of("Progress",Map.of("CurrentStep","Open form","Checkpoint",Map.of("Id","gate","RunId","va","Screenshot","a.png","ScreenshotSha256","hash","code","SECRET")),"Report",Map.of("Tests",2,"Failures",1,"Errors",0,"Log","SECRET"),"Credentials","SECRET"));
         r.put("debug",Map.of("variables","SECRET"));return r;
     }
+    @Test public void checkSchemaSpellsOutProjectAndDetailsOnlyPagination() {
+        var schema = com.google.gson.JsonParser.parseString(
+                new com.codepilot1c.core.tools.development.EdtCheckTool().getParameterSchema()).getAsJsonObject();
+        var conditions = schema.getAsJsonArray("allOf");
+        var project = conditions.get(0).getAsJsonObject();
+        assertTrue(project.getAsJsonObject("if").toString().contains("\"details\""));
+        assertEquals("project", project.getAsJsonObject("then").getAsJsonArray("required").get(0).getAsString());
+        var paging = conditions.get(1).getAsJsonObject();
+        assertEquals("details", paging.getAsJsonObject("if").getAsJsonObject("properties")
+                .getAsJsonObject("action").get("const").getAsString());
+        assertTrue(paging.getAsJsonObject("else").getAsJsonObject("not").getAsJsonArray("anyOf")
+                .toString().contains("{\"required\":[\"limit\"]}"));
+    }
+
     @Test public void pageCursorDoesNotSkipRemainingEvents(){var r=run();var first=AgentBrief.run(r,0);assertEquals(20L,first.get("event_cursor"));assertEquals(true,first.get("has_more_events"));assertEquals(45L,first.get("latest_cursor"));var second=AgentBrief.run(r,20);assertEquals(40L,second.get("event_cursor"));var last=AgentBrief.run(r,40);assertEquals(45L,last.get("event_cursor"));assertEquals(false,last.get("has_more_events"));assertEquals(5,((List<?>)last.get("events")).size());}
     @Test public void unchangedPollIsSmallAndPreservesCheckpointAndFailureCounts(){var r=AgentBrief.run(run(),45);assertEquals(List.of(),r.get("events"));assertEquals("hash",((Map<?,?>)r.get("checkpoint")).get("ScreenshotSha256"));assertEquals(1,((Map<?,?>)r.get("report")).get("Failures"));assertEquals("edt_development_run_continue",r.get("next_tool"));assertFalse(r.toString().contains("SECRET"));}
     @Test public void invalidCursorsAreRejected(){assertThrows(IllegalArgumentException.class,()->AgentBrief.run(run(),-1));assertThrows(IllegalArgumentException.class,()->AgentBrief.run(run(),46));}

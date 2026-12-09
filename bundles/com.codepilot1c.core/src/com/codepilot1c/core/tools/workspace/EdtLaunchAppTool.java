@@ -66,6 +66,18 @@ public class EdtLaunchAppTool extends AbstractTool {
                 "launch_config_name": {
                   "type": "string", "description": "Saved EDT configuration name for debug mode"
                 },
+                "idempotency_key": {
+                  "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+                  "description": "RuntimeClient debug only. Repeat the same key and target to recover the original receipt. An uncertain result never launches again under that key."
+                },
+                "debug_confirm_stopped": {
+                  "type": "boolean",
+                  "description": "Explicitly confirm that the keyed debug client stopped. EDT checks for remaining activity. This only updates the original receipt."
+                },
+                "debug_receipt_only": {
+                  "type": "boolean",
+                  "description": "Look up the saved debug receipt by project and idempotency_key, even after rebinding. Never starts a client."
+                },
                 "wait_for_exit": {
                   "type": "boolean",
                   "description": "Wait for the launched process to exit"
@@ -137,12 +149,25 @@ public class EdtLaunchAppTool extends AbstractTool {
             File workspaceRoot = getWorkspaceRoot();
             String projectName = asString(parameters == null ? null : parameters.get("project_name")); //$NON-NLS-1$
             String mode = asOptionalString(parameters == null ? null : parameters.get("mode"));
+            boolean keyedDebug = parameters != null && parameters.containsKey("idempotency_key");
+            boolean confirmStopped = parameters != null && Boolean.TRUE.equals(parameters.get("debug_confirm_stopped"));
+            boolean receiptOnly = parameters != null && Boolean.TRUE.equals(parameters.get("debug_receipt_only"));
+            if ((keyedDebug || confirmStopped || receiptOnly) && (!"debug".equals(mode)
+                    || Boolean.TRUE.equals(parameters.get("dry_run")) || !keyedDebug)) {
+                return ToolResult.failure("A debug receipt requires mode=debug, idempotency_key and dry_run=false");
+            }
             if ("debug".equals(mode)) {
                 try {
                     String configName = asOptionalString(parameters.get("launch_config_name"));
                     boolean preview = Boolean.TRUE.equals(parameters.get("dry_run"));
-                    Map<String, Object> debug = com.codepilot1c.core.edt.debug.EdtDebugService.getInstance()
-                            .launchDebugSession(projectName, configName, preview);
+                    var service = com.codepilot1c.core.edt.debug.EdtDebugService.getInstance();
+                    Map<String, Object> debug = receiptOnly || confirmStopped
+                            ? service.readDebugLaunchReceipt(projectName, configName,
+                                    params.requireString("idempotency_key"), confirmStopped)
+                            : keyedDebug
+                            ? service.launchDebugSessionWithReceipt(projectName, configName,
+                                    params.requireString("idempotency_key"), false)
+                            : service.launchDebugSession(projectName, configName, preview);
                     return ToolResult.success(new GsonBuilder().setPrettyPrinting().create().toJson(debug),
                             ToolResult.ToolResultType.CODE);
                 } catch (Exception e) {
@@ -177,7 +202,11 @@ public class EdtLaunchAppTool extends AbstractTool {
                     return ToolResult.success(pretty(result), ToolResult.ToolResultType.CODE);
                 }
 
-                Process process = processStarter.start(processBuilder);
+                Process process;
+                try (var base = com.codepilot1c.core.edt.infobase.InfobaseWorkflow.useInfobase(
+                        projectName, context.infobase())) {
+                    process = processStarter.start(processBuilder);
+                }
                 result.addProperty("pid", process.pid()); //$NON-NLS-1$
                 if (!waitForExit) {
                     processRegistry.register(opId, process);

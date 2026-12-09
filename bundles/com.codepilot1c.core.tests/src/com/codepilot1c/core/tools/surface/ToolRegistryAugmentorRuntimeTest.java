@@ -3,14 +3,10 @@ package com.codepilot1c.core.tools.surface;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.junit.Test;
 
@@ -18,6 +14,8 @@ import com.codepilot1c.core.mcp.host.McpHostConfig;
 import com.codepilot1c.core.mcp.host.McpHostRequestRouter;
 import com.codepilot1c.core.mcp.host.McpToolExposurePolicy;
 import com.codepilot1c.core.mcp.host.prompt.IMcpPromptProvider;
+import com.codepilot1c.core.mcp.host.session.McpHostSession;
+import com.codepilot1c.core.mcp.model.McpMessage;
 import com.codepilot1c.core.mcp.model.McpPrompt;
 import com.codepilot1c.core.mcp.model.McpPromptResult;
 import com.codepilot1c.core.model.ToolDefinition;
@@ -28,7 +26,7 @@ import com.google.gson.Gson;
 public class ToolRegistryAugmentorRuntimeTest {
 
     @Test
-    public void effectiveProfileSurfaceReachesToolRegistryAndMcpHost() throws Exception {
+    public void effectiveProfileSurfaceReachesToolRegistryAndMcpHost() {
         ToolRegistry toolRegistry = createIsolatedRegistry();
         toolRegistry.setAugmentor(new ToolSurfaceAugmentor(List.of(new ToolSurfaceContributor() {
             @Override
@@ -54,10 +52,15 @@ public class ToolRegistryAugmentorRuntimeTest {
                     List.of(),
                     new EmptyPromptProvider(),
                     McpHostConfig.MutationPolicy.ALLOW);
-            Method listTools = McpHostRequestRouter.class.getDeclaredMethod("listTools"); //$NON-NLS-1$
-            listTools.setAccessible(true);
+            McpMessage request = new McpMessage();
+            request.setId("runtime-tool-list");
+            request.setMethod("tools/list");
+            request.setParams(Map.of("profile", "legacy"));
+            McpMessage response = router.route(request, new McpHostSession("runtime-tool-contract"));
+            assertFalse(response.isErrorResponse());
+            Map<?, ?> listed = (Map<?, ?>) response.getResult();
             @SuppressWarnings("unchecked")
-            List<Map<String, Object>> effectiveTools = (List<Map<String, Object>>) listTools.invoke(router);
+            List<Map<String, Object>> effectiveTools = (List<Map<String, Object>>) listed.get("tools");
             tools = effectiveTools;
         }
 

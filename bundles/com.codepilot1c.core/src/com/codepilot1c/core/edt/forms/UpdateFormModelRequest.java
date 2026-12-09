@@ -42,6 +42,9 @@ public record UpdateFormModelRequest(
                         MetadataOperationCode.INVALID_METADATA_CHANGE,
                         "operation must contain non-empty 'op' field", false); //$NON-NLS-1$
             }
+            if (FormCommandUpdate.matches(String.valueOf(op))) {
+                FormCommandUpdate.parse(operation);
+            }
         }
     }
 }

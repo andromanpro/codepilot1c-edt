@@ -22,6 +22,9 @@ public class StandaloneServerObservabilityService {
         }
     }
 
+    public record ScopedResult(StandaloneServerTarget target, StandaloneServerStatus observation,
+            StandaloneServerTarget.LaunchState launch) { }
+
     private final EdtRuntimeGateway gateway;
     private final OneCProcessInspectionService processInspectionService;
     private final InfobaseLockService lockService;
@@ -71,6 +74,36 @@ public class StandaloneServerObservabilityService {
                 .sorted(Comparator.comparing(StandaloneServerStatus::serverName))
                 .toList();
         return new Result(statuses, errors);
+    }
+
+    public ScopedResult inspect(String project, String applicationId) throws Exception {
+        StandaloneServerTarget target = StandaloneServerTarget.resolve(gateway, project, applicationId);
+        return observe(target);
+    }
+
+    public ScopedResult observe(StandaloneServerTarget target) {
+        var launch = target.launchState();
+        List<String> errors = new java.util.ArrayList<>();
+        long pid = launch.process() == null ? 0 : launch.process().pid();
+        // The targeted path only uses the launch's confirmed PID for process details.
+        long observedPid = pid;
+        List<OneCProcessSnapshot> processes = pid == 0 ? List.of()
+                : safeInspectProcesses(errors).stream().filter(process -> process.pid() == observedPid).toList();
+        List<Integer> ports = processes.stream().flatMap(process -> process.ports().stream())
+                .distinct().sorted().toList();
+        String state = safeState(target.server(), errors);
+        var confirmed = target.launchState();
+        if (!launch.equals(confirmed)) {
+            launch = new StandaloneServerTarget.LaunchState("changed_during_observation", null,
+                    confirmed.liveProcessCount(), confirmed.debugTargetCount());
+            pid = 0;
+            processes = List.of();
+            ports = List.of();
+        }
+        var observation = new StandaloneServerStatus(safeServerName(target.server(), errors), state, pid, ports,
+                target.configPath().toString(), target.serverDataPath().toString(),
+                launch.debugTargetCount() > 0, 0, false, processes, List.of(), errors);
+        return new ScopedResult(target, observation, launch);
     }
 
     private StandaloneServerStatus inspectServer(IStandaloneServerService service, IServer server,

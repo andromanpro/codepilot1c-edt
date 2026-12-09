@@ -33,6 +33,7 @@ import org.junit.rules.TestName;
 import com.codepilot1c.core.agent.profiles.AgentCapability;
 import com.codepilot1c.core.filesystem.SecureDirectoryMutation;
 import com.codepilot1c.core.filesystem.SecureDirectoryCapabilityException;
+import com.codepilot1c.core.gsd.GsdFeatureGate;
 import com.codepilot1c.core.gsd.GsdTestSupport;
 import com.codepilot1c.core.gsd.RequiresSecureMutation;
 import com.codepilot1c.core.tools.ITool;
@@ -346,6 +347,12 @@ public class GsdToolsTest {
     public void getStateReturnsFreshState() throws ExecutionException, InterruptedException {
         GsdGetStateTool tool = new GsdGetStateTool();
         ToolResult result = execute(tool, Map.of("project_path", projectPath)).get(); //$NON-NLS-1$
+        if (!GsdFeatureGate.getInstance().isPlatformSupported()) {
+            assertEquals("unsupported", result.getStructuredString("error_code"));
+            assertEquals("windows_unsupported", result.getStructuredString("reason_code"));
+            assertFalse(Files.exists(Path.of(projectPath).resolve(".codepilot1c")));
+            return;
+        }
         assertTrue(result.isSuccess());
         assertTrue(result.getContent().contains("DISCOVERY")); //$NON-NLS-1$
         assertTrue(result.getContent().contains("Revision: 0")); //$NON-NLS-1$
@@ -378,6 +385,12 @@ public class GsdToolsTest {
         ToolResult result = execute(new GsdGetStateTool(),
                 Map.of("project_path", projectPath)).get(); //$NON-NLS-1$
 
+        if (!GsdFeatureGate.getInstance().isPlatformSupported()) {
+            assertEquals("unsupported", result.getStructuredString("error_code"));
+            assertEquals("windows_unsupported", result.getStructuredString("reason_code"));
+            assertEquals(before, treeSnapshot(project));
+            return;
+        }
         assertTrue(result.isSuccess());
         assertEquals("success", result.getStructuredString("status")); //$NON-NLS-1$ //$NON-NLS-2$
         assertEquals("gsd_get_state", result.getStructuredString("operation")); //$NON-NLS-1$ //$NON-NLS-2$

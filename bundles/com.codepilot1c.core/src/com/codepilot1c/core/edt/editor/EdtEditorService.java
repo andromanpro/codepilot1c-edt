@@ -14,15 +14,57 @@ import org.eclipse.swt.graphics.*;
 import org.eclipse.swt.widgets.*;
 import org.eclipse.ui.*;
 import org.eclipse.ui.ide.IDE;
+import org.eclipse.ui.texteditor.ITextEditor;
+import org.eclipse.jface.text.IDocument;
+import org.eclipse.jface.text.IDocumentExtension4;
 import com.sun.jna.NativeLibrary;
 import com.sun.jna.Pointer;
 
-/** Read-only model access: opens views and selects pages but never saves editors. */
+/** Workbench editor access; never saves or discards dirty editors. */
 public final class EdtEditorService {
     private static final EdtEditorService INSTANCE = new EdtEditorService();
     private final Map<String,IEditorPart> editors = new ConcurrentHashMap<>();
     private final Map<String,String> requestedFiles = new ConcurrentHashMap<>();
     public static EdtEditorService getInstance() { return INSTANCE; }
+
+    /** Captures loaded text editors without opening, activating or saving them. */
+    public Map<String,Object> readSources(String project, String workspacePath) throws Exception {
+        if (!PlatformUI.isWorkbenchRunning()) return Map.of("sources", Map.of(), "workbench_running", false);
+        Map<String,Object> args = new LinkedHashMap<>();
+        if (project != null) args.put("project", project);
+        if (workspacePath != null) args.put("workspace_path", workspacePath);
+        return execute("source_text", args);
+    }
+
+    /** Queries loaded editors without opening them or taking a workspace write rule. */
+    public boolean hasDirtyEditor(IFile file) throws Exception {
+        if (!PlatformUI.isWorkbenchRunning()) return false;
+        return Boolean.TRUE.equals(execute("dirty_file", Map.of("workspace_path",
+                file.getFullPath().toPortableString())).get("dirty"));
+    }
+
+    static Map<String,Object> sourceSnapshots(List<IEditorPart> parts, String project, String workspacePath) {
+        Map<String,Object> sources = new LinkedHashMap<>();
+        for (IEditorPart part : parts) {
+            IFile file = part.getEditorInput().getAdapter(IFile.class);
+            if (file == null || project != null && !project.equals(file.getProject().getName())
+                    || workspacePath != null && !workspacePath.equals(file.getFullPath().toString())) continue;
+            ITextEditor textEditor = part instanceof ITextEditor editor ? editor : part.getAdapter(ITextEditor.class);
+            if (textEditor == null || textEditor.getDocumentProvider() == null) continue;
+            IDocument document = textEditor.getDocumentProvider().getDocument(textEditor.getEditorInput());
+            if (document == null) continue;
+            String path = file.getFullPath().toString();
+            Map<String,Object> snapshot = Map.of("text", document.get(), "dirty", part.isDirty(),
+                    "modification_stamp", document instanceof IDocumentExtension4 versioned
+                            ? versioned.getModificationStamp() : IDocumentExtension4.UNKNOWN_MODIFICATION_STAMP);
+            @SuppressWarnings("unchecked") Map<String,Object> previous = (Map<String,Object>) sources.get(path);
+            if (previous != null && !previous.get("text").equals(snapshot.get("text"))) {
+                throw new IllegalStateException("Conflicting editor buffers for " + path);
+            }
+            if (previous == null || part.isDirty()) sources.put(path, snapshot);
+        }
+        return Map.of("sources", sources, "workbench_running", true);
+    }
     /** Registers an existing editor without reopening it; permits shared tabs/snapshot tools. */
     public String register(IEditorPart editor) {
         if(Display.getCurrent()==null)throw new IllegalStateException("Register editors on the UI thread");
@@ -33,6 +75,11 @@ public final class EdtEditorService {
     }
 
     public Map<String,Object> execute(String action, Map<String,Object> args) throws Exception {
+        NativeFormPreview.Request offscreen = null;
+        if ("form_preview".equals(action) && NativeFormPreview.isOffscreenRequest(args)) {
+            offscreen = NativeFormPreview.Request.parse(args);
+        }
+        NativeFormPreview.Request preview = offscreen;
         if(args.containsKey("capture") && !(args.get("capture") instanceof Boolean)){throw new IllegalArgumentException("capture must be a boolean");}
         if (!PlatformUI.isWorkbenchRunning()) { throw new IllegalStateException("EDT workbench is not running"); }
         Display display = PlatformUI.getWorkbench().getDisplay();
@@ -40,7 +87,9 @@ public final class EdtEditorService {
         try (EdtUiRequest<Map<String,Object>> request=EdtUiRequest.acquire(30,TimeUnit.SECONDS)) {
         display.asyncExec(() -> request.dispatch(() -> {
             try {
-                if("snapshot".equals(action) || Boolean.TRUE.equals(args.get("capture")) && Set.of("scroll","viewport","form_preview").contains(action)) {
+                if (preview != null) {
+                    request.complete(NativeFormPreview.render(display, preview));
+                } else if("snapshot".equals(action) || Boolean.TRUE.equals(args.get("capture")) && Set.of("scroll","viewport","form_preview").contains(action)) {
                     boolean restored=restoreWindowForSnapshot(args);
                     String preparation="snapshot".equals(action)
                             ? (args.containsKey("tab_id") || args.containsKey("tab_title") || args.containsKey("tab_index") ? "select_tab" : "tabs") : action;
@@ -70,6 +119,43 @@ public final class EdtEditorService {
         }
     }
 
+    private Map<String,Object> listEditors(IWorkbenchPage page) {
+        List<Map<String,Object>> rows=new ArrayList<>();
+        for(IEditorReference ref:page.getEditorReferences()) {
+            IEditorPart part=ref.getEditor(false); // Never restore dormant editors just to enumerate.
+            Map<String,Object> row=new LinkedHashMap<>();row.put("title",ref.getTitle());row.put("loaded",part!=null);
+            row.put("active",part!=null && part==page.getActiveEditor());
+            if(part!=null) {
+                String id=register(part);row.put("editor_id",id);row.put("dirty",part.isDirty());
+                row.put("requested_file",requestedFiles.get(id));
+                IFile file=part.getEditorInput().getAdapter(IFile.class);
+                if(file!=null)row.put("active_resource",file.getFullPath().toString());
+            }
+            rows.add(row);
+        }
+        return new LinkedHashMap<>(Map.of("editors",rows,"total",rows.size(),"scope","active_workbench_page"));
+    }
+
+    public static final class OpenFailure extends Exception {
+        private final Map<String,Object> details;
+        OpenFailure(Exception cause,Map<String,Object> details){super("Editor opened but preparation failed: "+cause.getMessage(),cause);this.details=details;}
+        public Map<String,Object> details(){return details;}
+    }
+    static OpenFailure failedOpen(IWorkbenchPage page,IEditorPart editor,String id,boolean owned,Exception cause) {
+        String status;String error=null;
+        try{status=owned?closeCleanEditor(page,editor):"preexisting_retained";}
+        catch(Exception cleanup){status="cleanup_failed";error=String.valueOf(cleanup.getMessage());}
+        Map<String,Object> cleanup=new LinkedHashMap<>();cleanup.put("status",status);cleanup.put("closed","closed".equals(status));if(error!=null)cleanup.put("error",error);
+        return new OpenFailure(cause,Map.of("editor_id",id,"opened_new",owned,"cleanup",cleanup));
+    }
+
+    static String closeCleanEditor(IWorkbenchPage page,IEditorPart editor) {
+        if(editor.isDirty())return "dirty_editor";
+        boolean accepted=page.closeEditor(editor,false);
+        boolean remains=Arrays.stream(page.getEditorReferences()).anyMatch(ref -> ref.getEditor(false)==editor);
+        return accepted && !remains ? "closed" : "close_refused";
+    }
+
     static boolean shouldRestoreWindow(boolean minimized,Map<String,Object> args) {
         Object setting=args.get("auto_restore");
         if(args.containsKey("auto_restore") && !(setting instanceof Boolean)) {
@@ -88,6 +174,24 @@ public final class EdtEditorService {
     }
 
     private Map<String,Object> executeUi(String action,Map<String,Object> args) throws Exception {
+        if ("source_text".equals(action) || "dirty_file".equals(action)) {
+            List<IEditorPart> parts = new ArrayList<>();
+            for (IWorkbenchWindow openWindow : PlatformUI.getWorkbench().getWorkbenchWindows()) {
+                for (IWorkbenchPage openPage : openWindow.getPages()) {
+                    for (IEditorReference reference : openPage.getEditorReferences()) {
+                        IEditorPart part = reference.getEditor(false);
+                        if (part != null) parts.add(part);
+                    }
+                }
+            }
+            if ("dirty_file".equals(action)) {
+                String path = required(args, "workspace_path");
+                return Map.of("dirty", parts.stream().filter(IEditorPart::isDirty)
+                        .map(part -> part.getEditorInput().getAdapter(IFile.class))
+                        .anyMatch(file -> file != null && path.equals(file.getFullPath().toPortableString())));
+            }
+            return sourceSnapshots(parts, (String) args.get("project"), (String) args.get("workspace_path"));
+        }
         IWorkbenchWindow window = PlatformUI.getWorkbench().getActiveWorkbenchWindow();
         if(window == null || window.getActivePage() == null) { throw new IllegalStateException("No active EDT window"); }
         Shell shell=window.getShell();
@@ -97,7 +201,22 @@ public final class EdtEditorService {
             }
         }
         IWorkbenchPage page=window.getActivePage();
+        if("list".equals(action))return listEditors(page);
+        if("close".equals(action)) {
+            String id=required(args,"editor_id");
+            IEditorPart selected=editors.get(id);
+            if(selected==null || Arrays.stream(page.getEditorReferences()).noneMatch(ref -> ref.getEditor(false)==selected)) {
+                editors.remove(id);requestedFiles.remove(id);
+                throw new IllegalArgumentException("Unknown or closed editor_id; call edt_editor_list");
+            }
+            String status=closeCleanEditor(page,selected);
+            if("closed".equals(status))forget(selected);
+            Map<String,Object> result=new LinkedHashMap<>(listEditors(page));
+            result.put("status",status);result.put("editor_id",id);result.put("closed","closed".equals(status));
+            return result;
+        }
         IEditorPart editor;
+        boolean openedNew=false;
         if("open".equals(action)) {
             String projectName=required(args,"project");
             String relative=normalizePath(required(args,"file_path"));
@@ -125,7 +244,9 @@ public final class EdtEditorService {
                 if(ids.size()!=1) { throw new IllegalArgumentException("No unique EDT metadata editor for "+kind+"; found "+ids); }
                 editorType=ids.get(0);
             }
+            Set<IEditorReference> existing=new HashSet<>(Arrays.asList(page.getEditorReferences()));
             editor=page.openEditor(input,editorType,true);
+            openedNew=!existing.contains(page.getReference(editor));
             requestedFiles.put("editor@"+Integer.toHexString(System.identityHashCode(editor)),file.getFullPath().toString());
         } else {
             editor=editors.get(required(args,"editor_id"));
@@ -139,6 +260,7 @@ public final class EdtEditorService {
         }
         String id="editor@"+Integer.toHexString(System.identityHashCode(editor));
         editors.put(id,editor);
+        try {
         List<Map<String,Object>> tabs=tabs(editor);
         if("select_tab".equals(action)) {
             int index=selectTab(tabs,args);
@@ -147,6 +269,7 @@ public final class EdtEditorService {
         }
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("editor_id",id);
+        if("open".equals(action))out.put("opened_new",openedNew);
         out.put("title",editor.getTitle());
         out.put("editor_type",editor.getClass().getName());
         out.put("dirty",editor.isDirty());
@@ -206,6 +329,12 @@ public final class EdtEditorService {
             out.put("note","Visible EDT editor only. Preview may render asynchronously; inspect image and retry if loading. Runtime form behavior requires a 1C test.");
         }
         return out;
+        } catch(Exception error) {
+            if(!"open".equals(action))throw error;
+            var failure=failedOpen(page,editor,id,openedNew,error);
+            if(((Map<?,?>)failure.details().get("cleanup")).get("status").equals("closed"))forget(editor);
+            throw failure;
+        }
     }
 
     private static List<Map<String,Object>> tabs(IEditorPart editor) throws Exception {

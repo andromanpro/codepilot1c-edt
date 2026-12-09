@@ -46,7 +46,7 @@ public class ApplyFormRecipeTool extends AbstractTool {
                 },
                 "mode": {
                   "type": "string",
-                  "description": "Recipe application mode. Use recipe flow when the change is a repeatable higher-level form composition."
+                  "description": "upsert (default) applies the recipe to an existing or new form and allows adding attributes. update requires an existing form and rejects missing attributes even with action=create or upsert. create requires a new form. Use upsert to add attributes to an existing form with a verified form_fqn."
                 },
                 "form_fqn": {
                   "type": "string",
@@ -62,7 +62,7 @@ public class ApplyFormRecipeTool extends AbstractTool {
                 },
                 "usage": {
                   "type": "string",
-                  "enum": ["OBJECT", "LIST", "CHOICE", "AUXILIARY", "object", "list", "choice", "auxiliary"],
+                  "enum": ["OBJECT", "RECORD", "LIST", "CHOICE", "AUXILIARY", "object", "record", "list", "choice", "auxiliary"],
                   "description": "Роль формы"
                 },
                 "managed": {
@@ -93,14 +93,14 @@ public class ApplyFormRecipeTool extends AbstractTool {
                       "action": {
                         "type": "string",
                         "enum": ["create", "update", "upsert", "remove", "add", "new", "set", "patch", "modify", "ensure", "apply", "merge", "delete", "drop"],
-                        "description": "Form attribute action: create/update/upsert/remove; aliases accepted."
+                        "description": "Form attribute action: create/update/upsert/remove; aliases accepted. Use recipe mode=upsert to add an attribute to an existing form. Recipe mode=update only modifies existing attributes."
                       },
                       "name": {
                         "type": "string",
                         "description": "Form attribute name, not a visual item id. Required for create/upsert unless id is used."
                       },
                       "type": {
-                        "description": "Data value type for the form attribute, e.g. String(150), Number(15,2), Date, Boolean, CatalogRef.Номенклатура, ValueTable/ТаблицаЗначений, ValueTree/ДеревоЗначений. For ValueTable/ValueTree provide a 'columns' array. Do not guess SpreadsheetDocument/ТабличныйДокумент; inspect candidates or use a type accepted by EDT for this form."
+                        "description": "Data value type for the form attribute, e.g. String(150), Number(15,2), Date, Boolean, CatalogRef.Номенклатура, ValueTable/ТаблицаЗначений, ValueTree/ДеревоЗначений. Creating an attribute with plain String uses a limit of 150 characters. Use String(0) for variable-length text without a length limit. For ValueTable/ValueTree provide a 'columns' array. Do not guess SpreadsheetDocument/ТабличныйДокумент; inspect candidates or use a type accepted by EDT for this form."
                       },
                       "columns": {
                         "type": "array",
@@ -132,7 +132,7 @@ public class ApplyFormRecipeTool extends AbstractTool {
                   "items": {
                     "type": "object"
                   },
-                  "description": "Visual layout operations compatible with mutate_form_model. add_field creates a visual item only; data_path must point to an existing form attribute."
+                  "description": "Visual layout operations compatible with mutate_form_model. add_field creates a visual item only; data_path must point to an existing form attribute. For conditional appearance use set_form_props.set.conditionalAppearance with native ConditionalAppearance.dcssca XML or null to clear the local rules. For an absolute font, use set.font with faceName and height in points, plus optional bold, italic, underline, strikeout, and scale. Use set.font: null to restore the inherited or default font. Set toolTip to a language map or use toolTip: null on an inherited item to restore the tooltip from the base form."
                 },
                 "validation_token": {
                   "type": "string",
@@ -217,10 +217,8 @@ public class ApplyFormRecipeTool extends AbstractTool {
                 Map<String, Object> validatedPayload = validationService.consumeToken(
                         validationToken,
                         ValidationOperation.APPLY_FORM_RECIPE,
-                        projectName);
-                if (!validatedPayload.equals(normalizedPayload)) {
-                    LOG.warn("[%s] Input payload differs from validated payload, applying validated payload", opId); //$NON-NLS-1$
-                }
+                        projectName,
+                        normalizedPayload);
 
                 FormRecipeRequest request = new FormRecipeRequest(
                         projectName,

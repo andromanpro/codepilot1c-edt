@@ -11,6 +11,8 @@ import org.eclipse.core.resources.IProject;
 
 import com._1c.g5.v8.dt.metadata.mdclass.Configuration;
 
+import com.codepilot1c.core.edt.cmi.CommandInterfaceFragments;
+import com.codepilot1c.core.edt.cmi.CommandInterfaceLayout;
 import com.codepilot1c.core.edt.forms.CreateFormRequest;
 import com.codepilot1c.core.edt.forms.FormRecipeMode;
 import com.codepilot1c.core.edt.forms.FormRecipeRequest;
@@ -20,6 +22,9 @@ import com.codepilot1c.core.edt.external.ExternalCreateProcessingRequest;
 import com.codepilot1c.core.edt.external.ExternalCreateReportRequest;
 import com.codepilot1c.core.edt.dcs.DcsCreateMainSchemaRequest;
 import com.codepilot1c.core.edt.dcs.DcsUpsertCalculatedFieldRequest;
+import com.codepilot1c.core.edt.dcs.DcsBorderAppearance;
+import com.codepilot1c.core.edt.dcs.DcsRevision;
+import com.codepilot1c.core.edt.dcs.DcsStandardPeriod;
 import com.codepilot1c.core.edt.dcs.DcsUpsertParameterRequest;
 import com.codepilot1c.core.edt.dcs.DcsUpsertQueryDatasetRequest;
 import com.codepilot1c.core.edt.metadata.AddMetadataChildRequest;
@@ -34,6 +39,7 @@ import com.codepilot1c.core.edt.metadata.MetadataKind;
 import com.codepilot1c.core.edt.metadata.MetadataOperationCode;
 import com.codepilot1c.core.edt.metadata.RenderTemplateRequest;
 import com.codepilot1c.core.edt.metadata.MetadataOperationException;
+import com.codepilot1c.core.edt.metadata.SupportLockGuard;
 import com.codepilot1c.core.edt.metadata.MetadataProjectReadinessChecker;
 import com.codepilot1c.core.edt.metadata.MetadataNameValidator;
 import com.codepilot1c.core.edt.metadata.ModuleArtifactKind;
@@ -199,6 +205,7 @@ public class MetadataRequestValidationService {
         if (comment != null && !comment.isBlank()) {
             payload.put("comment", comment); //$NON-NLS-1$
         }
+        properties = CommonModuleFlags.normalize(kind, properties);
         if (properties != null && !properties.isEmpty()) {
             validateTypeDescriptionValue(getMapValueIgnoreCase(properties, "type"), "properties.type"); //$NON-NLS-1$ //$NON-NLS-2$
             payload.put("properties", properties); //$NON-NLS-1$
@@ -210,6 +217,15 @@ public class MetadataRequestValidationService {
      * Top-level {@code add_metadata_child} parameters that the tool folds into {@code properties}.
      * Keeping the list here means the validate step and the mutation step agree by construction.
      */
+    public static void mergeFormChildOptions(Map<String, Object> properties, Map<String, Object> arguments) {
+        for (String key : List.of("form_usage", "managed", "set_as_default", "wait_ms")) {
+            Object value = arguments.get(key);
+            if (value != null && !(value instanceof String text && text.isBlank())) {
+                properties.put(key, value);
+            }
+        }
+    }
+
     private static final List<String> ADD_CHILD_TOP_LEVEL_PROPERTIES = List.of(
             "template_type", //$NON-NLS-1$
             HttpServiceChildProperties.TEMPLATE,
@@ -507,13 +523,15 @@ public class MetadataRequestValidationService {
             String projectName,
             String ownerFqn,
             String templateName,
-            Boolean forceReplace
+            Boolean forceReplace,
+            Object expectedRevision
     ) {
         DcsCreateMainSchemaRequest request = new DcsCreateMainSchemaRequest(
                 projectName,
                 ownerFqn,
                 templateName,
-                forceReplace);
+                forceReplace,
+                DcsRevision.parse(expectedRevision));
         request.validate();
 
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -521,6 +539,7 @@ public class MetadataRequestValidationService {
         payload.put("owner_fqn", request.normalizedOwnerFqn()); //$NON-NLS-1$
         payload.put("template_name", request.effectiveTemplateName()); //$NON-NLS-1$
         payload.put("force_replace", Boolean.valueOf(request.shouldForceReplace())); //$NON-NLS-1$
+        DcsRevision.bind(payload, request.expectedRevision());
         return payload;
     }
 
@@ -570,7 +589,8 @@ public class MetadataRequestValidationService {
             Boolean availableAsField,
             Boolean valueListAllowed,
             Boolean denyIncompleteValues,
-            Boolean useRestriction
+            Boolean useRestriction,
+            Object standardPeriod
     ) {
         DcsUpsertParameterRequest request = new DcsUpsertParameterRequest(
                 projectName,
@@ -580,7 +600,8 @@ public class MetadataRequestValidationService {
                 availableAsField,
                 valueListAllowed,
                 denyIncompleteValues,
-                useRestriction);
+                useRestriction,
+                DcsStandardPeriod.parse(standardPeriod));
         request.validate();
 
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -601,6 +622,9 @@ public class MetadataRequestValidationService {
         }
         if (request.useRestriction() != null) {
             payload.put("use_restriction", request.useRestriction()); //$NON-NLS-1$
+        }
+        if (request.standardPeriod() != null) {
+            payload.put("standard_period", request.standardPeriod().payload()); //$NON-NLS-1$
         }
         return payload;
     }
@@ -851,6 +875,45 @@ public class MetadataRequestValidationService {
         return SIMPLE_TYPE_TOKENS.contains(normalizeTypeToken(value));
     }
 
+    public Map<String, Object> normalizeMutateCommandInterfacePayload(
+            String projectName, String ownerFqn, List<Map<String, Object>> operations, String preview) {
+        return normalizeMutateCommandInterfacePayload(projectName, ownerFqn, operations, preview, false);
+    }
+
+    public Map<String, Object> normalizeMutateCommandInterfacePayload(
+            String projectName,
+            String ownerFqn,
+            List<Map<String, Object>> operations,
+            String preview,
+            boolean allowSupportedObjectEdit
+    ) {
+        if (projectName == null || projectName.isBlank()) {
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
+                    "project is required", false); //$NON-NLS-1$
+        }
+        String owner = CommandInterfaceFragments.normalizeOwnerFqn(ownerFqn);
+        if (preview == null || !preview.matches("[a-f0-9]{64}")) {
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_CHANGE,
+                    "preview_sha256 must be returned by inspect_command_interface", false);
+        }
+        if (operations == null || operations.isEmpty() || operations.size() > 100) {
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
+                    "operations must contain at least one operation", false); //$NON-NLS-1$
+        }
+        List<Map<String, Object>> normalizedOperations = new ArrayList<>();
+        for (Map<String, Object> operation : operations) {
+            Map<String, Object> normalized = CommandInterfaceLayout.normalize(operation);
+            normalizedOperations.add(normalized);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("project", projectName); //$NON-NLS-1$
+        payload.put("preview_sha256", preview);
+        payload.put("owner_fqn", owner); //$NON-NLS-1$
+        payload.put("operations", normalizedOperations); //$NON-NLS-1$
+        payload.put(SupportLockGuard.PARAMETER_NAME, allowSupportedObjectEdit);
+        return payload;
+    }
+
     public Map<String, Object> normalizeEnsureModuleArtifactPayload(
             String projectName,
             String objectFqn,
@@ -933,7 +996,8 @@ public class MetadataRequestValidationService {
     public Map<String, Object> normalizeMutateRoleRightsPayload(
             String projectName,
             String role,
-            List<Map<String, Object>> operations
+            Object rawOperations,
+            Object rawRevision
     ) {
         if (projectName == null || projectName.isBlank()) {
             throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
@@ -943,14 +1007,33 @@ public class MetadataRequestValidationService {
             throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
                     "role is required", false); //$NON-NLS-1$
         }
-        if (operations == null || operations.isEmpty()) {
-            throw new MetadataOperationException(MetadataOperationCode.INVALID_METADATA_NAME,
-                    "operations must contain at least one operation", false); //$NON-NLS-1$
+        if (!(rawOperations instanceof List<?> operations) || operations.isEmpty()) {
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                    "operations must be a nonempty array", false); //$NON-NLS-1$
+        }
+        if (rawRevision != null && (!(rawRevision instanceof String revision) || !revision.matches("[a-f0-9]{64}"))) { //$NON-NLS-1$
+            throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                    "expected_revision must be the SHA-256 from inspect_role_rights", false); //$NON-NLS-1$
+        }
+        for (int i = 0; i < operations.size(); i++) {
+            if (!(operations.get(i) instanceof Map<?, ?> operation)
+                    || !(operation.get("op") instanceof String name) || name.isBlank()) { //$NON-NLS-1$
+                throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                        "operations[" + i + "] must be an object with a nonempty op", false); //$NON-NLS-1$ //$NON-NLS-2$
+            }
+            String normalizedOp = name.trim().toLowerCase(java.util.Locale.ROOT);
+            if (rawRevision == null && ("replace_rls".equals(normalizedOp) || "clear_rls".equals(normalizedOp))) { //$NON-NLS-1$ //$NON-NLS-2$
+                throw new MetadataOperationException(MetadataOperationCode.INVALID_PROPERTY_VALUE,
+                        "expected_revision is required to change RLS. Read it with inspect_role_rights.", false); //$NON-NLS-1$
+            }
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("project", projectName); //$NON-NLS-1$
         payload.put("role", role); //$NON-NLS-1$
         payload.put("operations", new ArrayList<>(operations)); //$NON-NLS-1$
+        if (rawRevision != null) {
+            payload.put("expected_revision", rawRevision); //$NON-NLS-1$
+        }
         return payload;
     }
 
@@ -1218,6 +1301,9 @@ public class MetadataRequestValidationService {
                         asMap(request.payload().get("properties")), //$NON-NLS-1$
                         asOptionalBoolean(request.payload().get("allow_auto_prefix"))); //$NON-NLS-1$
                 checks.add("Операция create_metadata валидирована по обязательным полям и имени."); //$NON-NLS-1$
+                if (MetadataKind.COMMON_MODULE.name().equals(payload.get("kind"))) {
+                    checks.addAll(CommonModuleFlags.check(asMap(payload.get("properties"))));
+                }
                 yield payload;
             }
             case CREATE_FORM -> {
@@ -1315,7 +1401,8 @@ public class MetadataRequestValidationService {
                         coalesceProject(request.projectName(), request.payload()),
                         asString(request.payload().get("owner_fqn")), //$NON-NLS-1$
                         asOptionalString(request.payload().get("template_name")), //$NON-NLS-1$
-                        asOptionalBoolean(request.payload().get("force_replace"))); //$NON-NLS-1$
+                        asOptionalBoolean(request.payload().get("force_replace")), //$NON-NLS-1$
+                        request.payload().get(DcsRevision.ARGUMENT));
                 checks.add("Операция dcs_create_main_schema валидирована по обязательным полям."); //$NON-NLS-1$
                 yield payload;
             }
@@ -1328,6 +1415,7 @@ public class MetadataRequestValidationService {
                         asOptionalString(request.payload().get("data_source")), //$NON-NLS-1$
                         asOptionalBoolean(request.payload().get("auto_fill_available_fields")), //$NON-NLS-1$
                         asOptionalBoolean(request.payload().get("use_query_group_if_possible"))); //$NON-NLS-1$
+                DcsRevision.bind(payload, request.payload().get(DcsRevision.ARGUMENT));
                 checks.add("Операция dcs_upsert_query_dataset валидирована по обязательным полям."); //$NON-NLS-1$
                 yield payload;
             }
@@ -1340,8 +1428,16 @@ public class MetadataRequestValidationService {
                         asOptionalBoolean(request.payload().get("available_as_field")), //$NON-NLS-1$
                         asOptionalBoolean(request.payload().get("value_list_allowed")), //$NON-NLS-1$
                         asOptionalBoolean(request.payload().get("deny_incomplete_values")), //$NON-NLS-1$
-                        asOptionalBoolean(request.payload().get("use_restriction"))); //$NON-NLS-1$
+                        asOptionalBoolean(request.payload().get("use_restriction")), //$NON-NLS-1$
+                        request.payload().get("standard_period")); //$NON-NLS-1$
+                DcsRevision.bind(payload, request.payload().get(DcsRevision.ARGUMENT));
                 checks.add("Операция dcs_upsert_parameter валидирована по обязательным полям."); //$NON-NLS-1$
+                yield payload;
+            }
+            case DCS_UPSERT_BORDER_APPEARANCE -> {
+                Map<String, Object> payload = DcsBorderAppearance.normalizeMutation(
+                        coalesceProject(request.projectName(), request.payload()), request.payload());
+                checks.add("Проверены вариант СКД, путь группировки, линия и ожидаемая ревизия.");
                 yield payload;
             }
             case DCS_UPSERT_CALCULATED_FIELD -> {
@@ -1351,6 +1447,7 @@ public class MetadataRequestValidationService {
                         asString(request.payload().get("data_path")), //$NON-NLS-1$
                         asOptionalString(request.payload().get("expression")), //$NON-NLS-1$
                         asOptionalString(request.payload().get("presentation_expression"))); //$NON-NLS-1$
+                DcsRevision.bind(payload, request.payload().get(DcsRevision.ARGUMENT));
                 checks.add("Операция dcs_upsert_calculated_field валидирована по обязательным полям."); //$NON-NLS-1$
                 yield payload;
             }
@@ -1364,6 +1461,9 @@ public class MetadataRequestValidationService {
                     if (value != null && !childProps.containsKey(topLevel)) {
                         childProps.put(topLevel, value);
                     }
+                }
+                if (MetadataChildKind.FORM == MetadataChildKind.fromString(asString(request.payload().get("child_kind")))) {
+                    mergeFormChildOptions(childProps, request.payload());
                 }
                 Map<String, Object> payload = normalizeAddChildPayload(
                         coalesceProject(request.projectName(), request.payload()),
@@ -1416,8 +1516,19 @@ public class MetadataRequestValidationService {
                 Map<String, Object> payload = normalizeMutateRoleRightsPayload(
                         coalesceProject(request.projectName(), request.payload()),
                         asString(request.payload().get("role")), //$NON-NLS-1$
-                        asListOfMaps(request.payload().get("operations"))); //$NON-NLS-1$
-                checks.add("Операция mutate_role_rights валидирована по обязательным полям."); //$NON-NLS-1$
+                        request.payload().get("operations"), //$NON-NLS-1$
+                        request.payload().get("expected_revision")); //$NON-NLS-1$
+                checks.add("Операция mutate_role_rights валидирована по структуре пакета и полю ревизии."); //$NON-NLS-1$
+                yield payload;
+            }
+            case MUTATE_COMMAND_INTERFACE -> {
+                Map<String, Object> payload = normalizeMutateCommandInterfacePayload(
+                        coalesceProject(request.projectName(), request.payload()),
+                        asString(request.payload().get("owner_fqn")), //$NON-NLS-1$
+                        CommandInterfaceLayout.parseOperations(request.payload().get("operations")),
+                        asString(request.payload().get("preview_sha256")),
+                        SupportLockGuard.isAllowed(request.payload())); //$NON-NLS-1$
+                checks.add("Операция mutate_command_interface валидирована: владелец и имена операций."); //$NON-NLS-1$
                 yield payload;
             }
             case RENDER_TEMPLATE -> {
@@ -1492,6 +1603,7 @@ public class MetadataRequestValidationService {
     }
 
     private enum ModuleSuffixMatch {
+        RECORD_SET(".RecordSetModule", "record_set"), //$NON-NLS-1$ //$NON-NLS-2$
         OBJECT(".ObjectModule", "object"), //$NON-NLS-1$ //$NON-NLS-2$
         MANAGER(".ManagerModule", "manager"), //$NON-NLS-1$ //$NON-NLS-2$
         COMMAND(".CommandModule", "command"), //$NON-NLS-1$ //$NON-NLS-2$

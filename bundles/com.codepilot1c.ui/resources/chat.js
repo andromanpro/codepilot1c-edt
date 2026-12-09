@@ -31,6 +31,148 @@ function copyCode(button) {
     }
 }
 
+var chatMermaidFrame;
+var chatMermaidRenders = new Map();
+var chatMermaidRequestId = 0;
+
+/** Runs inside the diagram frame, with its own CSP and no access to the chat. */
+function renderMermaidInFrame() {
+    window.mermaid.initialize({startOnLoad: false, securityLevel: 'strict'});
+    window.addEventListener('message', function(event) {
+        if (event.source !== window.parent || !event.data || event.data.type !== 'render-mermaid') return;
+        var request = event.data;
+        var container = document.createElement('div');
+        document.body.appendChild(container);
+        window.mermaid.render('diagram-' + request.id, request.source, container).then(function(result) {
+            // Mermaid emits HTML labels. Serialize them as XML for the SVG image decoder.
+            var diagram = new DOMParser().parseFromString(result.svg, 'text/html').querySelector('svg');
+            var svg = new XMLSerializer().serializeToString(diagram);
+            window.parent.postMessage({id: request.id, svg: svg}, '*');
+        }).catch(function() {
+            window.parent.postMessage({id: request.id}, '*');
+        }).finally(function() {
+            container.remove();
+        });
+    });
+    window.parent.postMessage({type: 'mermaid-ready'}, '*');
+}
+
+function loadMermaidFrame() {
+    if (!chatMermaidFrame) {
+        chatMermaidFrame = new Promise(function(resolve, reject) {
+            var script = loadChatMermaid();
+            if (!script) {
+                reject(new Error('Mermaid resource is unavailable'));
+                return;
+            }
+            var frame = document.createElement('iframe');
+            frame.className = 'mermaid-renderer';
+            frame.setAttribute('sandbox', 'allow-scripts');
+            frame.setAttribute('aria-hidden', 'true');
+            frame.tabIndex = -1;
+            var endScript = '</scr' + 'ipt>';
+            var html = '<!doctype html><meta charset="utf-8">'
+                + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+                + 'script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:">'
+                + '<body><script>' + script.replace(new RegExp('</scr' + 'ipt', 'ig'), '<\\/script') + endScript
+                + '<script>(' + renderMermaidInFrame.toString() + ')();' + endScript;
+            // A blob also works when SWT supplies the chat page from about:blank.
+            var url = URL.createObjectURL(new Blob([html], {type: 'text/html'}));
+            var timeout = setTimeout(function() {
+                window.removeEventListener('message', ready);
+                URL.revokeObjectURL(url);
+                frame.remove();
+                reject(new Error('Mermaid frame did not initialize'));
+            }, 15000);
+            function ready(event) {
+                if (event.source === frame.contentWindow && event.data && event.data.type === 'mermaid-ready') {
+                    clearTimeout(timeout);
+                    window.removeEventListener('message', ready);
+                    URL.revokeObjectURL(url);
+                    resolve(event.source);
+                }
+            }
+            window.addEventListener('message', ready);
+            frame.src = url;
+            document.body.appendChild(frame);
+        });
+    }
+    return chatMermaidFrame;
+}
+
+function requestMermaidImage(source) {
+    if (!chatMermaidRenders.has(source)) {
+        var render = loadMermaidFrame().then(function(frame) {
+            return new Promise(function(resolve) {
+                var id = ++chatMermaidRequestId;
+                var timeout = setTimeout(function() { finish(); }, 15000);
+                function finish(svg) {
+                    clearTimeout(timeout);
+                    window.removeEventListener('message', receive);
+                    resolve(svg);
+                }
+                function receive(event) {
+                    if (event.source === frame && event.data && event.data.id === id) finish(event.data.svg);
+                }
+                window.addEventListener('message', receive);
+                frame.postMessage({type: 'render-mermaid', id: id, source: source}, '*');
+            });
+        });
+        // Streaming replaces message markup, so reuse recent renders by source.
+        if (chatMermaidRenders.size >= 16) {
+            chatMermaidRenders.delete(chatMermaidRenders.keys().next().value);
+        }
+        chatMermaidRenders.set(source, render);
+    }
+    return chatMermaidRenders.get(source);
+}
+
+function renderMermaidBlock(block) {
+    if (block.dataset.mermaid) return;
+    block.dataset.mermaid = 'pending';
+    var code = block.querySelector('pre');
+    var source = code.textContent;
+    requestMermaidImage(source).then(function(svg) {
+        if (!svg || !block.isConnected) return;
+        var image = document.createElement('img');
+        image.className = 'mermaid-diagram';
+        image.alt = 'Диаграмма Mermaid';
+        image.addEventListener('load', function() {
+            var follow = isNearBottom();
+            var details = document.createElement('details');
+            var label = document.createElement('summary');
+            label.textContent = 'Исходник диаграммы';
+            details.appendChild(label);
+            code.replaceWith(image, details);
+            details.appendChild(code);
+            if (follow) scrollToBottom();
+        }, {once: true});
+        image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }).catch(function() {
+        // Leave the source available if this browser cannot display the diagram.
+    });
+}
+
+function renderChatDiagrams(root) {
+    if (typeof loadChatMermaid !== 'function') return;
+    root = root || document.getElementById('messages');
+    if (root.matches('.code-block[data-mermaid]')) renderMermaidBlock(root);
+    root.querySelectorAll('.code-block[data-mermaid]').forEach(renderMermaidBlock);
+}
+
+function initChatDiagrams() {
+    var messages = document.getElementById('messages');
+    if (!messages || typeof MutationObserver !== 'function') return;
+    new MutationObserver(function(records) {
+        records.forEach(function(record) {
+            record.addedNodes.forEach(function(node) {
+                if (node.nodeType === Node.ELEMENT_NODE) renderChatDiagrams(node);
+            });
+        });
+    }).observe(messages, {childList: true, subtree: true});
+    renderChatDiagrams(messages);
+}
+
 /**
  * Fallback copy using textarea.
  */
@@ -261,9 +403,10 @@ function copyResponse(button) {
  * @param {string} status - CSS class for status (pending, running, success, error)
  * @param {string} statusIcon - Icon character for status
  * @param {string} summary - Result summary text (e.g., "1,240 chars")
- * @param {string} preview - Result preview text
+ * @param {string} preview - Result preview text or rendered Markdown
+ * @param {boolean} markdown - Whether the successful result is rendered Markdown
  */
-function updateToolCallCard(id, status, statusIcon, summary, preview) {
+function updateToolCallCard(id, status, statusIcon, summary, preview, markdown) {
     var cards = document.querySelectorAll('[data-tool-call-id="' + id + '"]');
     var card = cards.length ? cards[cards.length - 1] : null;
     if (!card) {
@@ -287,8 +430,9 @@ function updateToolCallCard(id, status, statusIcon, summary, preview) {
     var resultEl = card.querySelector('.tool-call-result');
     if (resultEl) {
         if (status === 'success' && preview && preview.trim()) {
-            resultEl.innerHTML = '<div class="tool-call-section-title">Результат</div>' +
-                                 '<pre class="tool-call-result-preview">' + escapeHtml(preview) + '</pre>';
+            var resultContent = markdown ? '<div class="tool-call-result-markdown">' + preview + '</div>'
+                                         : '<pre class="tool-call-result-preview">' + escapeHtml(preview) + '</pre>';
+            resultEl.innerHTML = '<div class="tool-call-section-title">Результат</div>' + resultContent;
             resultEl.style.display = 'block';
         } else if (status === 'error' && preview && preview.trim()) {
             resultEl.innerHTML = '<div class="tool-call-section-title">Ошибка</div>' +
@@ -518,6 +662,7 @@ function init() {
 
     // Initialize highlighting
     initHighlighting();
+    initChatDiagrams();
 
     // Scroll to bottom on load
     scrollToBottom();

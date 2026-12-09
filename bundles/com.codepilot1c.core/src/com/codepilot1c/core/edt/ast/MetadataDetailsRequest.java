@@ -13,12 +13,19 @@ public class MetadataDetailsRequest {
     private final List<String> objectFqns;
     private final boolean full;
     private final String language;
+    private final boolean compactExchangePlanContent;
 
     public MetadataDetailsRequest(String projectName, List<String> objectFqns, boolean full, String language) {
+        this(projectName, objectFqns, full, language, false);
+    }
+
+    private MetadataDetailsRequest(String projectName, List<String> objectFqns, boolean full, String language,
+            boolean compactExchangePlanContent) {
         this.projectName = projectName;
         this.objectFqns = new ArrayList<>(objectFqns != null ? objectFqns : List.of());
         this.full = full;
         this.language = language;
+        this.compactExchangePlanContent = compactExchangePlanContent;
     }
 
     public static MetadataDetailsRequest fromParameters(Map<String, Object> parameters) {
@@ -26,7 +33,8 @@ public class MetadataDetailsRequest {
         List<String> objectFqns = toStringList(parameters.get("objectFqns")); //$NON-NLS-1$
         boolean full = toBoolean(parameters.get("full")); //$NON-NLS-1$
         String language = toString(parameters.get("language")); //$NON-NLS-1$
-        return new MetadataDetailsRequest(projectName, objectFqns, full, language);
+        boolean compactExchangePlanContent = toBoolean(parameters.get("compactExchangePlanContent")); //$NON-NLS-1$
+        return new MetadataDetailsRequest(projectName, objectFqns, full, language, compactExchangePlanContent);
     }
 
     private static String toString(Object value) {
@@ -90,6 +98,10 @@ public class MetadataDetailsRequest {
 
     public boolean isFull() {
         return full;
+    }
+
+    public boolean isCompactExchangePlanContent() {
+        return full && compactExchangePlanContent;
     }
 
     public String getLanguage() {

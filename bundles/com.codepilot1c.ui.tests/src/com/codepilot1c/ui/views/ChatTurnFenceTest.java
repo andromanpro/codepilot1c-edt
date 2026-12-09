@@ -12,6 +12,8 @@ import static org.junit.Assert.assertTrue;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -70,25 +72,31 @@ public class ChatTurnFenceTest {
         AtomicBoolean executedRegistered = new AtomicBoolean();
         AtomicBoolean invalidationDone = new AtomicBoolean();
 
-        CompletableFuture<Void> dispatch = CompletableFuture.runAsync(() ->
-                fence.runIfCurrent(turn, () -> {
-                    dispatchEntered.countDown();
-                    await(releaseDispatch);
-                    dispatched.set(true);
-                    executedRegistered.set(true);
-                }));
-        assertTrue(dispatchEntered.await(2, TimeUnit.SECONDS));
-        CompletableFuture<Void> invalidate = CompletableFuture.runAsync(() -> {
-            invalidationStarted.countDown();
-            fence.invalidate();
-            invalidationDone.set(true);
-        });
-        assertTrue(invalidationStarted.await(2, TimeUnit.SECONDS));
-        assertFalse("invalidation must wait for atomic dispatch", invalidationDone.get()); //$NON-NLS-1$
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            CompletableFuture<Void> dispatch = CompletableFuture.runAsync(() ->
+                    fence.runIfCurrent(turn, () -> {
+                        dispatchEntered.countDown();
+                        await(releaseDispatch);
+                        dispatched.set(true);
+                        executedRegistered.set(true);
+                    }), threads);
+            assertTrue(dispatchEntered.await(2, TimeUnit.SECONDS));
+            CompletableFuture<Void> invalidate = CompletableFuture.runAsync(() -> {
+                invalidationStarted.countDown();
+                fence.invalidate();
+                invalidationDone.set(true);
+            }, threads);
+            assertTrue(invalidationStarted.await(2, TimeUnit.SECONDS));
+            assertFalse("invalidation must wait for atomic dispatch", invalidationDone.get()); //$NON-NLS-1$
 
-        releaseDispatch.countDown();
-        dispatch.get(2, TimeUnit.SECONDS);
-        invalidate.get(2, TimeUnit.SECONDS);
+            releaseDispatch.countDown();
+            dispatch.get(2, TimeUnit.SECONDS);
+            invalidate.get(2, TimeUnit.SECONDS);
+        } finally {
+            releaseDispatch.countDown();
+            threads.shutdownNow();
+        }
 
         assertTrue(dispatched.get());
         assertTrue(executedRegistered.get());

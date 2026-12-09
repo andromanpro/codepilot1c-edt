@@ -30,7 +30,11 @@ public class SearchInCodeTool extends AbstractTool {
                 "projectName": {"type": "string", "description": "EDT project name"},
                 "query": {"type": "string", "description": "Text or regular expression to search"},
                 "searchType": {"type": "string", "enum": ["text", "regex"], "description": "Search mode"},
-                "scope": {"type": "string", "enum": ["all", "modules", "queries"], "description": "Search scope"}
+                "scope": {"type": "string", "enum": ["all", "modules", "queries", "dcs"], "description": "Search scope including DCS XML source"},
+                "compact": {"type": "boolean", "description": "Return exact file_path, line, column and untrimmed matching text with explicit pagination. Default false."},
+                "max_results": {"type": "integer", "minimum": 1, "description": "Maximum returned matching lines. Default 500."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Matching lines to skip. Use next_offset from a truncated result."},
+                "source": {"type": "string", "enum": ["saved", "current"], "description": "current includes loaded unsaved text editors captured once for this project. Default saved."}
               },
               "required": ["projectName", "query"]
             }
@@ -68,7 +72,9 @@ public class SearchInCodeTool extends AbstractTool {
                         projectName,
                         params.requireString("query"), //$NON-NLS-1$
                         params.optString("searchType", "text"), //$NON-NLS-1$ //$NON-NLS-2$
-                        params.optString("scope", "all")); //$NON-NLS-1$ //$NON-NLS-2$
+                        params.optString("scope", "all"), //$NON-NLS-1$ //$NON-NLS-2$
+                        params.optBoolean("compact", false), params.optInt("max_results", 500),
+                        params.optInt("offset", 0), params.optString("source", "saved"));
                 return ToolResult.success(EdtProjectAnalysisSupport.pretty(result), ToolResult.ToolResultType.SEARCH_RESULTS, result);
             } catch (ToolParameters.ToolParameterException e) {
                 return failure(projectName, EdtToolErrorCode.INVALID_ARGUMENT.name(), e.getMessage());

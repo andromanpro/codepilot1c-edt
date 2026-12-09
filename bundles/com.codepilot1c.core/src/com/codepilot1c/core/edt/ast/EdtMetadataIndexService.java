@@ -392,6 +392,7 @@ public class EdtMetadataIndexService {
         appendKnownCollection(items, seenFqns, scope, nameFilter, language, "languages", configuration.getLanguages()); //$NON-NLS-1$
         appendKnownCollection(items, seenFqns, scope, nameFilter, language, "styles", configuration.getStyles()); //$NON-NLS-1$
         appendKnownCollection(items, seenFqns, scope, nameFilter, language, "styleitems", configuration.getStyleItems()); //$NON-NLS-1$
+        appendKnownCollection(items, seenFqns, scope, nameFilter, language, "palettecolors", configuration.getPaletteColors()); //$NON-NLS-1$
         appendKnownCollection(items, seenFqns, scope, nameFilter, language, "settingsstorages", configuration.getSettingsStorages()); //$NON-NLS-1$
         appendKnownCollection(items, seenFqns, scope, nameFilter, language, "xdtopackages", configuration.getXDTOPackages()); //$NON-NLS-1$
         appendKnownCollection(items, seenFqns, scope, nameFilter, language, "wsreferences", configuration.getWsReferences()); //$NON-NLS-1$

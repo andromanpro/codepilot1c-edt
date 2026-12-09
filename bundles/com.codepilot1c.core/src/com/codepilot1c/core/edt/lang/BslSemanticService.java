@@ -255,6 +255,50 @@ public class BslSemanticService {
         ModuleContext context = resolveModuleContext(request.getProjectName(), request.getFilePath());
         LineIndex lineIndex = new LineIndex(context.text());
         List<ResolvedMethod> methods = collectMethods(context.module(), context.text(), lineIndex);
+        return methodBody(request, context, lineIndex, methods);
+    }
+
+    public BslMethodBodiesResult getMethodBodies(List<BslMethodBodyRequest> requests) {
+        if (requests == null || requests.isEmpty() || requests.size() > 32) {
+            throw new EdtAstException(EdtAstErrorCode.INVALID_ARGUMENT, "Expected 1 to 32 methods", false);
+        }
+        List<BslMethodBodyRequest> batch = List.copyOf(requests);
+        BslMethodBodyRequest first = batch.get(0);
+        for (BslMethodBodyRequest request : batch) {
+            request.validate();
+            if (!Objects.equals(first.getProjectName(), request.getProjectName())
+                    || !Objects.equals(first.getFilePath(), request.getFilePath())) {
+                throw new EdtAstException(EdtAstErrorCode.INVALID_ARGUMENT,
+                        "Batch methods must belong to the same project and module", false);
+            }
+        }
+        return executeRead(first.getProjectName(), () -> {
+            ModuleContext context = resolveModuleContext(first.getProjectName(), first.getFilePath());
+            LineIndex index = new LineIndex(context.text());
+            List<ResolvedMethod> methods = collectMethods(context.module(), context.text(), index);
+            List<BslMethodBodiesResult.Entry> results = new ArrayList<>();
+            for (BslMethodBodyRequest request : batch) {
+                try {
+                    results.add(new BslMethodBodiesResult.Entry(request.getName(),
+                            methodBody(request, context, index, methods), null));
+                } catch (EdtAstException failure) {
+                    if (failure.getCode() != EdtAstErrorCode.METHOD_NOT_FOUND
+                            && failure.getCode() != EdtAstErrorCode.AMBIGUOUS_METHOD) {
+                        throw failure;
+                    }
+                    List<BslMethodCandidate> candidates = failure instanceof BslMethodLookupException lookup
+                            ? lookup.getCandidates() : List.of();
+                    results.add(new BslMethodBodiesResult.Entry(request.getName(), null,
+                            new BslMethodBodiesResult.LookupError(failure.getCode().name(), failure.getMessage(),
+                                    failure.isRecoverable(), candidates)));
+                }
+            }
+            return new BslMethodBodiesResult(first.getProjectName(), first.getFilePath(), results);
+        });
+    }
+
+    private BslMethodBodyResult methodBody(BslMethodBodyRequest request, ModuleContext context,
+                                          LineIndex lineIndex, List<ResolvedMethod> methods) {
         ResolvedMethod method = resolveSingleMethod(
                 findMatchingMethods(methods, request.normalizedName(), request.normalizedKind(), request.getStartLine()),
                 request.getName());
@@ -346,7 +390,7 @@ public class BslSemanticService {
         return new BslModuleContextResult(
                 request.getProjectName(),
                 request.getFilePath(),
-                effectiveModuleType(request.getFilePath(), context.module().getModuleType()),
+                effectiveModuleType(context.file().getProjectRelativePath().toPortableString(), context.module().getModuleType()),
                 owner != null ? owner.eClass().getName() : null,
                 owner != null ? extractName(owner) : null,
                 owner != null ? EcoreUtil.getURI(owner).toString() : null,
@@ -465,7 +509,7 @@ public class BslSemanticService {
         return new PositionContext(project, file, resource, rsp, element, offset, text);
     }
 
-    private ModuleContext resolveModuleContext(String projectName, String filePath) {
+    ModuleContext resolveModuleContext(String projectName, String filePath) {
         IProject project = gateway.resolveProject(projectName);
         readinessChecker.ensureReady(project);
 
@@ -1010,11 +1054,19 @@ public class BslSemanticService {
     }
 
     private String effectiveModuleType(String filePath, ModuleType moduleType) {
-        String normalized = normalizeModuleType(moduleType);
-        if (filePath != null && filePath.replace('\\', '/').endsWith("/CommandModule.bsl")) { //$NON-NLS-1$
-            return "COMMAND_MODULE"; //$NON-NLS-1$
+        if (filePath.endsWith("/CommandModule.bsl")) { //$NON-NLS-1$
+            return normalizeModuleType(ModuleType.COMMAND_MODULE);
         }
-        return normalized;
+        // Standalone parsing can leave the AST on the common-module default.
+        if (moduleType == null || moduleType == ModuleType.COMMON_MODULE) {
+            if (filePath.endsWith("/ObjectModule.bsl")) { //$NON-NLS-1$
+                return normalizeModuleType(ModuleType.OBJECT_MODULE);
+            }
+            if (filePath.matches("(?:.*/)?(?:Forms|CommonForms)/[^/]+/Module\\.bsl")) { //$NON-NLS-1$
+                return normalizeModuleType(ModuleType.FORM_MODULE);
+            }
+        }
+        return normalizeModuleType(moduleType);
     }
 
     private String normalizeModuleType(ModuleType moduleType) {
@@ -1298,7 +1350,7 @@ public class BslSemanticService {
         T execute();
     }
 
-    private record ModuleContext(
+    record ModuleContext(
             IProject project,
             IFile file,
             XtextResource resource,

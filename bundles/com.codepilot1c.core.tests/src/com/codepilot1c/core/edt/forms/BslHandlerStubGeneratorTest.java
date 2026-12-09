@@ -74,6 +74,15 @@ public class BslHandlerStubGeneratorTest {
     }
 
     @Test
+    public void canonicalServerFormEventsUseServerDirectivesWithMixedEnvironments() {
+        for (String name : new String[] {"OnCreateAtServer", "OnReadAtServer", "OnComposeResult", "AfterComposeResult"}) {
+            Event event = createEvent(name, name);
+            event.setEnvironments(Environments.ALL);
+            assertEquals("&AtServer", generator.generate(event, "Handler", ScriptVariant.ENGLISH).directive());
+        }
+    }
+
+    @Test
     public void directiveLiteralRendersRuAndEnSpellingsForAtServerNoContext() {
         Event event = createEvent("OnGetDataAtServer", "ПриПолученииДанныхНаСервере"); //$NON-NLS-1$ //$NON-NLS-2$
         event.setServerCallWithContextNotAllowed(true);

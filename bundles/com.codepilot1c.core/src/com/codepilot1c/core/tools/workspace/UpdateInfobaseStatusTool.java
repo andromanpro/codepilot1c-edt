@@ -57,6 +57,19 @@ public class UpdateInfobaseStatusTool extends AbstractTool {
         this.registry = registry;
     }
 
+    static void addPollCall(JsonObject receipt, String jobId) {
+        JsonObject args = new JsonObject();
+        args.addProperty("job_id", jobId);
+        args.addProperty("timeout_ms", 10000);
+        JsonObject arguments = new JsonObject();
+        arguments.addProperty("op", "edt_operation_status");
+        arguments.add("args", args);
+        JsonObject nextCall = new JsonObject();
+        nextCall.addProperty("tool", "edt.task");
+        nextCall.add("arguments", arguments);
+        receipt.add("next_call", nextCall);
+    }
+
     @Override
     public String getDescription() {
         return "Опрашивает статус фонового обновления инфобазы EDT: state, время запуска/завершения, результат или ошибка."; //$NON-NLS-1$
@@ -89,6 +102,10 @@ public class UpdateInfobaseStatusTool extends AbstractTool {
         switch (lookup.getKind()) {
             case PRESENT: {
                 JsonObject payload = render(lookup.getStatus());
+                var progress = registry.getProgress(jobId);
+                if (!progress.isEmpty()) {
+                    payload.add("progress", new GsonBuilder().create().toJsonTree(progress));
+                }
                 return CompletableFuture.completedFuture(
                         ToolResult.success(pretty(payload), ToolResult.ToolResultType.CODE));
             }

@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "version": "bsp-edt-20261115-1",
+  "reference_bsp_version": "3.1.11",
+  "resources": {
+    "references/admin-tools.md": {
+      "sha256": "33f7e954991e23c48ae19783009d7806f898f561e4288764ffa9707b90e7c3bd",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/admin-tools.md",
+      "license": "MIT"
+    },
+    "references/backup.md": {
+      "sha256": "cc133890d88abbbb82872dcef4319fce4f79a20ff0519ae6ffcb1835871c0db5",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/backup.md",
+      "license": "MIT"
+    },
+    "references/base-common.md": {
+      "sha256": "009b100917c022ea26e4e7b08953f49523d52b7ecd44c75e581db0f1c4fd5f84",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/base-common.md",
+      "license": "MIT"
+    },
+    "references/bp-tasks.md": {
+      "sha256": "ac6d9b7ab931abdc0d4510217ddd489d2158a7ff53c6a00fa61c3ad1f9113cb3",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/bp-tasks.md",
+      "license": "MIT"
+    },
+    "references/classifiers.md": {
+      "sha256": "9d85a20bb20d996e4e275e4f55ffb9ca2ba6aa34922badd1ab75d098b5cc36b7",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/classifiers.md",
+      "license": "MIT"
+    },
+    "references/commands-external.md": {
+      "sha256": "700f32157efa851551f2f5ded0416c221598ace748f673efa3c7cb18e96faa84",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/commands-external.md",
+      "license": "MIT"
+    },
+    "references/comms.md": {
+      "sha256": "88b5c2b5005cdba15a94b3f91004797feb4a58968c1a0b548eb951c982b04bf2",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/comms.md",
+      "license": "MIT"
+    },
+    "references/contact-info.md": {
+      "sha256": "3029c51de2f1b0723cc70a0d306aca70472618c9e5db7067400dda15de0d0af6",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/contact-info.md",
+      "license": "MIT"
+    },
+    "references/currencies-banks.md": {
+      "sha256": "690610627f334c86f2502e45d76bc8353c1b8449f9fd3031984855834cda0456",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/currencies-banks.md",
+      "license": "MIT"
+    },
+    "references/data-exchange.md": {
+      "sha256": "c73667414070f1a207a9f323b03b8f0f5c9a0b5601922f7c0003a254eb46161e",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/data-exchange.md",
+      "license": "MIT"
+    },
+    "references/esign-mcd.md": {
+      "sha256": "70fdbb6e7ee45e26ce9faaea4e8f39f0ace64de5d6810f40cdf5cfeb5a6aaa00",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/esign-mcd.md",
+      "license": "MIT"
+    },
+    "references/external-components.md": {
+      "sha256": "f8565cfe6ee7276ed67abbc0b070822afedd1f1fb74e401d7ce7215406686685",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/external-components.md",
+      "license": "MIT"
+    },
+    "references/files-and-versions.md": {
+      "sha256": "c382c51d7ecd3c0108d67f2d1a79b2907d422415baf1ddeba156030020a24735",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/files-and-versions.md",
+      "license": "MIT"
+    },
+    "references/forms-validation.md": {
+      "sha256": "784c9b156cb6efd8c8e59a5d90e46bd038bbc215d6faab712a7afa35ae25b937",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/forms-validation.md",
+      "license": "MIT"
+    },
+    "references/fundamentals.md": {
+      "sha256": "7e830fb5b44e6fe7947f5af82454a396254405921a4d7057ac8d1ba210e145dc",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/fundamentals.md",
+      "license": "MIT"
+    },
+    "references/longs-and-jobs.md": {
+      "sha256": "00ebc162321a94b59817960267fdfdabbc87a3347de524c2f4b689a84aa1d29a",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/longs-and-jobs.md",
+      "license": "MIT"
+    },
+    "references/multilang.md": {
+      "sha256": "8bed84cf37b73b1963cfe5ef99193562da6f141e0ea519eec1b15f2a9537d86c",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/multilang.md",
+      "license": "MIT"
+    },
+    "references/perf-monitoring.md": {
+      "sha256": "6c34a166921775e8cbf67503f8ba89e7c8e40063621a72f741036389b3a00ea6",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/perf-monitoring.md",
+      "license": "MIT"
+    },
+    "references/prefixes.md": {
+      "sha256": "3519767ae21d7afb12d86bfcd38047a3641520876ddcb9ab3b2cef0f49c75441",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/prefixes.md",
+      "license": "MIT"
+    },
+    "references/print-reports.md": {
+      "sha256": "7d4cbdb3e9dd93ecd4e98c8362c11ee9061689b1e19e9e6aace563d9d06b26d5",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/print-reports.md",
+      "license": "MIT"
+    },
+    "references/protection-pd.md": {
+      "sha256": "bdd3e51bba30dbf8da0e17965aa602dcab38fe7a724a5398fa567455710c52b1",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/protection-pd.md",
+      "license": "MIT"
+    },
+    "references/report-dedup.md": {
+      "sha256": "329d45a41a8d62a0a6816fe931c1e5997506c045f47175dd5b17b6b41a2f4d89",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/report-dedup.md",
+      "license": "MIT"
+    },
+    "references/update.md": {
+      "sha256": "314d47ab8215ccfdf0a268edec679f305ccf46777929a09f1406c4283d491374",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/update.md",
+      "license": "MIT"
+    },
+    "references/users-access.md": {
+      "sha256": "e8288ebe3c3c3ddbfec887060c7cff6ccbbd2f3b29078fa6ce917c8ecd572579",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "skills/bsp/references/users-access.md",
+      "license": "MIT"
+    },
+    "licenses/brake71-MIT.md": {
+      "sha256": "9826b2f41051fa328f1f2bc1df7c72f69e7d8b1d3cecf95230170b72a1e9f728",
+      "repository": "https://github.com/brake71/1c-ssl-skills",
+      "commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "source_path": "LICENSE",
+      "license": "MIT"
+    },
+    "licenses/Desko77-MIT.md": {
+      "sha256": "451786409a6d218a029bfbf0416550c8d90c29e9676b0a853c34debcf1a93419",
+      "repository": "https://github.com/Desko77/claude-code-skills-1c",
+      "commit": "af48dc0c29f1dbe68019a96fce30c2735b036aca",
+      "source_path": "LICENSE.md",
+      "license": "MIT"
+    },
+    "references/desko/attachable-commands.md": {
+      "sha256": "a93a9c52f8b8b8aa57224c50449fbc8c9cf10e6771de7e49c52b9afe9464217c",
+      "repository": "https://github.com/Desko77/claude-code-skills-1c",
+      "commit": "af48dc0c29f1dbe68019a96fce30c2735b036aca",
+      "source_path": "skills/1c-ssl-patterns/references/attachable-commands.md",
+      "license": "MIT"
+    },
+    "references/desko/printing.md": {
+      "sha256": "ec540193461298a43c4a8519b0aa58d6f912da29b826e822a7a775f50715662f",
+      "repository": "https://github.com/Desko77/claude-code-skills-1c",
+      "commit": "af48dc0c29f1dbe68019a96fce30c2735b036aca",
+      "source_path": "skills/1c-ssl-patterns/references/printing.md",
+      "license": "MIT"
+    },
+    "references/desko/base-functionality.md": {
+      "sha256": "47b00f893a7830506f6cd6b12c862ecc9f96ac88107cbb374cb005c023120f5e",
+      "repository": "https://github.com/Desko77/claude-code-skills-1c",
+      "commit": "af48dc0c29f1dbe68019a96fce30c2735b036aca",
+      "source_path": "skills/1c-ssl-patterns/references/base-functionality.md",
+      "license": "MIT"
+    },
+    "references/desko/external-reports-processors.md": {
+      "sha256": "96d695c23f575def2d7dc294fbca5dd99249e405475f61d810b41807a62cc047",
+      "repository": "https://github.com/Desko77/claude-code-skills-1c",
+      "commit": "af48dc0c29f1dbe68019a96fce30c2735b036aca",
+      "source_path": "skills/1c-ssl-patterns/references/external-reports-processors.md",
+      "license": "MIT"
+    },
+    "references/desko/1c-bsp-command.md": {
+      "sha256": "cd0bef89d9d748f851c79b9f9bcfb965bf116e76260ec130603040f1237b6ea1",
+      "repository": "https://github.com/Desko77/claude-code-skills-1c",
+      "commit": "af48dc0c29f1dbe68019a96fce30c2735b036aca",
+      "source_path": "skills/1c-bsp-command/SKILL.md",
+      "license": "MIT"
+    },
+    "references/desko/1c-bsp-registration.md": {
+      "sha256": "87bbb499b3ac4c9f8febef963c2c65eea6cc3bb8a2d7f2311e31c504c411ac40",
+      "repository": "https://github.com/Desko77/claude-code-skills-1c",
+      "commit": "af48dc0c29f1dbe68019a96fce30c2735b036aca",
+      "source_path": "skills/1c-bsp-registration/SKILL.md",
+      "license": "MIT"
+    },
+    "SKILL.md": {
+      "sha256": "3fc21e8b1c2ad472b89280e746eb96947e7122f923616957d2826fbcfb6876f2",
+      "author": "EDT Agent Bridge contributors",
+      "source": "EDT adaptation of the canonical BSP workflow",
+      "canonical_sha256": "2f5bd35e7122e5ac072565b085ae387fa0d6ed02aa3e6d0643b20688f41256df",
+      "upstream_repository": "https://github.com/brake71/1c-ssl-skills",
+      "upstream_commit": "aa43038b18844e19085df3e63ee08a8e7b94a361",
+      "license": "AGPL-3.0-only for the EDT adaptation; MIT for upstream materials"
+    }
+  }
+}

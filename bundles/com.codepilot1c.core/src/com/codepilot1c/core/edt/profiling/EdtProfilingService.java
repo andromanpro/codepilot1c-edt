@@ -10,14 +10,20 @@ package com.codepilot1c.core.edt.profiling;
 import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
+import java.util.UUID;
 
+import org.eclipse.core.resources.IProject;
 import org.eclipse.core.runtime.Platform;
 import org.osgi.framework.Bundle;
+
+import com.codepilot1c.core.edt.development.ClientBindingVerifier;
 
 /**
  * Reflection-based gateway to EDT debug profiling APIs.
@@ -77,12 +83,6 @@ public class EdtProfilingService {
                     "com._1c.g5.v8.dt.profiling.core.IProfilingService"); //$NON-NLS-1$
             Method getResults = profilingServiceClass.getMethod("getResults"); //$NON-NLS-1$
             List<?> rawResults = asList(getResults.invoke(profilingService));
-            if (rawResults.isEmpty()) {
-                return new ProfilingResultsResult(opId, "ok", 0, effective.moduleFilter(), //$NON-NLS-1$
-                        effective.minFrequency(), effective.maxLinesPerModule(), List.of(),
-                        "No profiling results available. Toggle profiling before running code."); //$NON-NLS-1$
-            }
-
             Class<?> profilingResultClass = profilingBundle.loadClass(
                     "com._1c.g5.v8.dt.profiling.core.IProfilingResult"); //$NON-NLS-1$
             Class<?> lineResultClass = profilingBundle.loadClass(
@@ -90,65 +90,157 @@ public class EdtProfilingService {
             Class<?> timeHolderClass = profilingBundle.loadClass(
                     "com._1c.g5.v8.dt.profiling.core.IProfilingTimeHolder"); //$NON-NLS-1$
 
-            Method getProfilingResults = profilingResultClass.getMethod("getProfilingResults"); //$NON-NLS-1$
-            Method getTotalDurability = profilingResultClass.getMethod("getTotalDurability"); //$NON-NLS-1$
-            Method getResultName = profilingResultClass.getMethod("getName"); //$NON-NLS-1$
-            Method getLineNo = lineResultClass.getMethod("getLineNo"); //$NON-NLS-1$
-            Method getFrequency = lineResultClass.getMethod("getFrequency"); //$NON-NLS-1$
-            Method getModuleName = lineResultClass.getMethod("getModuleName"); //$NON-NLS-1$
-            Method getLine = lineResultClass.getMethod("getLine"); //$NON-NLS-1$
-            Method getPercentage = lineResultClass.getMethod("getPercentage"); //$NON-NLS-1$
-            Method getMethodSignature = lineResultClass.getMethod("getMethodSignature"); //$NON-NLS-1$
-            Method getDurability = timeHolderClass.getMethod("getDurability"); //$NON-NLS-1$
-            Method getPureDurability = timeHolderClass.getMethod("getPureDurability"); //$NON-NLS-1$
-
-            List<ProfilingRunResult> runs = new ArrayList<>();
-            for (Object result : rawResults) {
-                List<?> rawLines = asList(getProfilingResults.invoke(result));
-                Map<String, MutableModuleResult> modules = new LinkedHashMap<>();
-                int returnedLineCount = 0;
-                for (Object lineResult : rawLines) {
-                    long frequency = asLong(getFrequency.invoke(lineResult));
-                    if (frequency < effective.minFrequency()) {
-                        continue;
-                    }
-                    String moduleName = asString(getModuleName.invoke(lineResult), "?"); //$NON-NLS-1$
-                    if (!effective.matchesModule(moduleName)) {
-                        continue;
-                    }
-                    MutableModuleResult module = modules.computeIfAbsent(moduleName, MutableModuleResult::new);
-                    if (module.lines.size() >= effective.maxLinesPerModule()) {
-                        module.omittedLines++;
-                        continue;
-                    }
-                    module.lines.add(new ProfilingLineResult(
-                            asInt(getLineNo.invoke(lineResult)),
-                            frequency,
-                            rounded(asDouble(getPercentage.invoke(lineResult)), 2),
-                            rounded(asDouble(getDurability.invoke(lineResult)), 3),
-                            rounded(asDouble(getPureDurability.invoke(lineResult)), 3),
-                            trimCode(asString(getLine.invoke(lineResult), null)),
-                            asString(getMethodSignature.invoke(lineResult), null)));
-                    returnedLineCount++;
-                }
-                List<ProfilingModuleResult> moduleResults = modules.values().stream()
-                        .map(MutableModuleResult::toResult)
-                        .toList();
-                runs.add(new ProfilingRunResult(
-                        asString(getResultName.invoke(result), null),
-                        rounded(asDouble(getTotalDurability.invoke(result)), 3),
-                        rawLines.size(),
-                        returnedLineCount,
-                        moduleResults.size(),
-                        moduleResults));
-            }
-            return new ProfilingResultsResult(opId, "ok", runs.size(), effective.moduleFilter(), //$NON-NLS-1$
-                    effective.minFrequency(), effective.maxLinesPerModule(), runs, null);
+            return readResults(effective, opId, rawResults, profilingResultClass, lineResultClass, timeHolderClass);
         } catch (ProfilingException e) {
             throw e;
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new ProfilingException("PROFILING_RESULTS_FAILED", unwrapMessage(e), true, e); //$NON-NLS-1$
         }
+    }
+
+    static ProfilingResultsResult readResults(GetProfilingResultsRequest effective, String opId, List<?> rawResults,
+            Class<?> profilingResultClass, Class<?> lineResultClass, Class<?> timeHolderClass)
+            throws ReflectiveOperationException {
+        if (rawResults.isEmpty()) {
+            return emptyResults(effective, opId);
+        }
+
+        Method getProfilingResults = profilingResultClass.getMethod("getProfilingResults"); //$NON-NLS-1$
+        Method getTotalDurability = profilingResultClass.getMethod("getTotalDurability"); //$NON-NLS-1$
+        Method getResultName = profilingResultClass.getMethod("getName"); //$NON-NLS-1$
+        Method getLineNo = lineResultClass.getMethod("getLineNo"); //$NON-NLS-1$
+        Method getFrequency = lineResultClass.getMethod("getFrequency"); //$NON-NLS-1$
+        Method getModuleName = lineResultClass.getMethod("getModuleName"); //$NON-NLS-1$
+        Method getLine = lineResultClass.getMethod("getLine"); //$NON-NLS-1$
+        Method getPercentage = lineResultClass.getMethod("getPercentage"); //$NON-NLS-1$
+        Method getMethodSignature = lineResultClass.getMethod("getMethodSignature"); //$NON-NLS-1$
+        Method getDurability = timeHolderClass.getMethod("getDurability"); //$NON-NLS-1$
+        Method getPureDurability = timeHolderClass.getMethod("getPureDurability"); //$NON-NLS-1$
+        Method getUuid = optionalMethod(profilingResultClass, "getUuid");
+        Method getConnectionString = optionalMethod(profilingResultClass, "getConnectionString");
+        Method getDateOfSession = optionalMethod(profilingResultClass, "getDateOfSession");
+        Method getDebugTargets = optionalMethod(profilingResultClass, "getDebugTargets");
+        Method getProject = optionalMethod(lineResultClass, "getProject");
+        Method getDebugTargetType = optionalMethod(lineResultClass, "getDebugTargetType");
+        Method getServerCallSignal = optionalMethod(lineResultClass, "getServerCallSignal");
+
+        List<ProfilingRunResult> runs = new ArrayList<>();
+        for (Object result : rawResults) {
+            UUID resultId = observed(getUuid, result) instanceof UUID uuid ? uuid : null;
+            if (effective.resultId() != null && !effective.resultId().equals(resultId)) {
+                continue;
+            }
+            String baseHash = baseFingerprint(observed(getConnectionString, result));
+            if (effective.baseIdentitySha256() != null && !effective.baseIdentitySha256().equals(baseHash)) {
+                continue;
+            }
+            List<?> rawLines = asList(getProfilingResults.invoke(result));
+            Map<String, MutableModuleResult> modules = new LinkedHashMap<>();
+            var projectNames = new TreeSet<String>();
+            int unattributedLines = 0;
+            int scopedLineCount = 0;
+            int returnedLineCount = 0;
+            for (Object lineResult : rawLines) {
+                String projectName = observed(getProject, lineResult) instanceof IProject project
+                        ? project.getName() : null;
+                if (projectName == null) {
+                    unattributedLines++;
+                } else {
+                    projectNames.add(projectName);
+                }
+                if (effective.projectName() != null && !effective.projectName().equals(projectName)) {
+                    continue;
+                }
+                scopedLineCount++;
+                long frequency = asLong(getFrequency.invoke(lineResult));
+                if (frequency < effective.minFrequency()) {
+                    continue;
+                }
+                String moduleName = asString(getModuleName.invoke(lineResult), "?"); //$NON-NLS-1$
+                if (!effective.matchesModule(moduleName)) {
+                    continue;
+                }
+                MutableModuleResult module = modules.computeIfAbsent(moduleName, MutableModuleResult::new);
+                if (module.lines.size() >= effective.maxLinesPerModule()) {
+                    module.omittedLines++;
+                    continue;
+                }
+                module.lines.add(new ProfilingLineResult(
+                        asInt(getLineNo.invoke(lineResult)),
+                        frequency,
+                        rounded(asDouble(getPercentage.invoke(lineResult)), 2),
+                        rounded(asDouble(getDurability.invoke(lineResult)), 3),
+                        rounded(asDouble(getPureDurability.invoke(lineResult)), 3),
+                        trimCode(asString(getLine.invoke(lineResult), null)),
+                        asString(getMethodSignature.invoke(lineResult), null),
+                        projectName,
+                        enumName(observed(getDebugTargetType, lineResult)),
+                        enumName(observed(getServerCallSignal, lineResult))));
+                returnedLineCount++;
+            }
+            if (effective.projectName() != null && scopedLineCount == 0) {
+                continue;
+            }
+            List<ProfilingModuleResult> moduleResults = modules.values().stream()
+                    .map(MutableModuleResult::toResult)
+                    .toList();
+            String sessionDate = observed(getDateOfSession, result) instanceof LocalDateTime local
+                    ? local.toString() : null;
+            List<String> targetTypes = asList(observed(getDebugTargets, result)).stream()
+                    .map(EdtProfilingService::enumName).filter(java.util.Objects::nonNull).distinct().sorted().toList();
+            runs.add(new ProfilingRunResult(
+                    asString(getResultName.invoke(result), null),
+                    rounded(asDouble(getTotalDurability.invoke(result)), 3),
+                    scopedLineCount,
+                    returnedLineCount,
+                    moduleResults.size(),
+                    moduleResults,
+                    new ProfilingRunResult.Attribution(resultId, baseHash, sessionDate, List.copyOf(projectNames),
+                            targetTypes, effective.projectName(), unattributedLines, "full_native_result")));
+        }
+        if (runs.isEmpty()) {
+            return emptyResults(effective, opId);
+        }
+        if (effective.resultId() != null && runs.size() > 1) {
+            throw new ProfilingException("AMBIGUOUS_PROFILING_RESULT",
+                    "The native history has multiple results with that UUID and scope.", true);
+        }
+        return new ProfilingResultsResult(opId, "ok", runs.size(), effective.moduleFilter(), //$NON-NLS-1$
+                effective.minFrequency(), effective.maxLinesPerModule(), runs, null);
+    }
+
+    private static ProfilingResultsResult emptyResults(GetProfilingResultsRequest request, String opId) {
+        String message = request.scoped() ? "No native profiling result matches the requested scope."
+                : "No profiling results available. Toggle profiling before running code.";
+        return new ProfilingResultsResult(opId, "ok", 0, request.moduleFilter(), request.minFrequency(),
+                request.maxLinesPerModule(), List.of(), message);
+    }
+
+    private static Method optionalMethod(Class<?> type, String name) {
+        try {
+            return type.getMethod(name);
+        } catch (NoSuchMethodException unsupported) {
+            return null;
+        }
+    }
+
+    private static Object observed(Method method, Object target) throws ReflectiveOperationException {
+        return method == null ? null : method.invoke(target);
+    }
+
+    private static String enumName(Object value) {
+        return value instanceof Enum<?> kind ? kind.name() : null;
+    }
+
+    private static String baseFingerprint(Object value) {
+        if (value instanceof String connection && !connection.isBlank()) {
+            try {
+                return ClientBindingVerifier.targetHash(connection);
+            } catch (IllegalArgumentException unsupported) {
+                // A match must come from an understood native connection format.
+            }
+        }
+        return null;
     }
 
     private Object profilingService(Bundle profilingBundle) throws ReflectiveOperationException {
@@ -166,19 +258,29 @@ public class EdtProfilingService {
     }
 
     private ActiveDebugTarget resolveActiveTarget(String applicationId) {
-        List<ActiveDebugTarget> activeTargets = listActiveTargets();
+        return selectActiveTarget(applicationId, listActiveTargets());
+    }
+
+    static ActiveDebugTarget selectActiveTarget(String applicationId, List<ActiveDebugTarget> activeTargets) {
         if (activeTargets.isEmpty()) {
             throw new ProfilingException("NO_ACTIVE_DEBUG_TARGET", //$NON-NLS-1$
                     "No active debug targets found. Start an EDT debug session first.", true); //$NON-NLS-1$
         }
         if (applicationId != null && !applicationId.isBlank()) {
-            return activeTargets.stream()
+            List<ActiveDebugTarget> matching = activeTargets.stream()
                     .filter(target -> applicationId.equals(target.applicationId())
-                            || applicationId.equals(target.launchName()))
-                    .findFirst()
-                    .orElseThrow(() -> new ProfilingException("DEBUG_TARGET_NOT_FOUND", //$NON-NLS-1$
-                            "No active debug target for applicationId: " + applicationId, //$NON-NLS-1$
-                            true, describeTargets(activeTargets)));
+                            || applicationId.equals(target.launchName())).toList();
+            if (matching.size() == 1) {
+                return matching.get(0);
+            }
+            if (matching.isEmpty()) {
+                throw new ProfilingException("DEBUG_TARGET_NOT_FOUND",
+                        "No active debug target for applicationId: " + applicationId, true,
+                        describeTargets(activeTargets));
+            }
+            throw new ProfilingException("AMBIGUOUS_DEBUG_TARGET",
+                    "Multiple active targets match the selector. Select a unique launch name.", true,
+                    describeTargets(matching));
         }
         if (activeTargets.size() == 1) {
             return activeTargets.get(0);
@@ -371,7 +473,7 @@ public class EdtProfilingService {
         return message == null || message.isBlank() ? effective.getClass().getName() : message;
     }
 
-    private record ActiveDebugTarget(String applicationId, String launchName, Object target) {
+    record ActiveDebugTarget(String applicationId, String launchName, Object target) {
     }
 
     private static final class MutableModuleResult {

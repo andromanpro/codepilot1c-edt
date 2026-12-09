@@ -10,8 +10,15 @@ public record UpdateFormModelResult(
         String formFqn,
         int operationsApplied,
         List<String> operationSummaries,
-        HandlerStubReport handlerStubs
+        HandlerStubReport handlerStubs,
+        boolean persistencePending
 ) {
+    public UpdateFormModelResult(
+            String projectName, String formFqn, int operationsApplied, List<String> operationSummaries,
+            HandlerStubReport handlerStubs) {
+        this(projectName, formFqn, operationsApplied, operationSummaries, handlerStubs, false);
+    }
+
     public UpdateFormModelResult {
         operationSummaries = operationSummaries == null ? List.of() : List.copyOf(operationSummaries);
         handlerStubs = handlerStubs == null ? HandlerStubReport.empty() : handlerStubs;
@@ -42,14 +49,16 @@ public record UpdateFormModelResult(
                 Форма: %s
                 Применено операций: %d
                 %s
-                %sРекомендуется проверить get_diagnostics (scope=file и scope=project).
+                %s%sРекомендуется проверить get_diagnostics (scope=file и scope=project).
                 """.formatted(
                 header,
                 safe(projectName),
                 safe(formFqn),
                 Integer.valueOf(operationsApplied),
                 details.toString(),
-                handlerStubs.formatForLlm());
+                handlerStubs.formatForLlm(),
+                persistencePending ? "Изменения уже записаны в модель EDT. Сохранение на диск не подтверждено. "
+                        + "Перечитайте форму перед повторным вызовом.\n" : ""); //$NON-NLS-1$ //$NON-NLS-2$
     }
 
     private String safe(String value) {

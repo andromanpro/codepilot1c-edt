@@ -1,6 +1,14 @@
 package com.codepilot1c.core.edt.observability;
 
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.util.Base64;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -18,18 +26,31 @@ import java.util.regex.Pattern;
 public class OneCProcessInspectionService {
 
     private static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(3);
+
+    /** PowerShell start-up alone eats most of {@link #COMMAND_TIMEOUT}, so CIM gets its own budget. */
+    private static final Duration WINDOWS_PROCESS_TIMEOUT = Duration.ofSeconds(20);
+    private static final String WINDOWS_LIST_BEGIN = "CODEPILOT_PROCESS_LIST_BEGIN";
+    private static final String WINDOWS_LIST_END = "CODEPILOT_PROCESS_LIST_END\t";
     private static final Pattern PS_ROW = Pattern.compile("^\\s*(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+(.*)$"); //$NON-NLS-1$
     private static final Pattern LSOF_PID = Pattern.compile("^\\S+\\s+(\\d+)\\s+\\S+\\s+.*$"); //$NON-NLS-1$
     private static final Pattern LISTEN_PORT = Pattern.compile(":(\\d+)\\s+\\(LISTEN\\)"); //$NON-NLS-1$
 
     private final EdtObservabilityGateway gateway;
     private final CommandRunner runner;
+    private final BooleanSupplier windowsPlatform;
 
     public OneCProcessInspectionService() {
         this(new EdtObservabilityGateway(), CommandRunner.processBuilder());
     }
 
     public OneCProcessInspectionService(EdtObservabilityGateway gateway, CommandRunner runner) {
+        this(gateway, runner, OneCProcessInspectionService::isWindows);
+    }
+
+    /** Allows deterministic provider tests without changing the JVM platform property. */
+    public OneCProcessInspectionService(EdtObservabilityGateway gateway, CommandRunner runner,
+            BooleanSupplier windowsPlatform) {
+        this.windowsPlatform = Objects.requireNonNull(windowsPlatform, "windowsPlatform");
         this.gateway = gateway == null ? new EdtObservabilityGateway() : gateway;
         this.runner = runner == null ? CommandRunner.processBuilder() : runner;
     }
@@ -47,12 +68,25 @@ public class OneCProcessInspectionService {
                     .merge(value));
         }
 
-        CommandResult psResult = runner.run(List.of("ps", "-axo", "pid,ppid,user,command"), COMMAND_TIMEOUT); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
-        if (!psResult.timedOut()) {
-            for (String line : psResult.stdout().lines().toList()) {
-                parsePsRow(line).filter(OneCProcessInspectionService::isRelevant).ifPresent(value -> builders
-                        .computeIfAbsent(Long.valueOf(value.pid()), ignored -> new SnapshotBuilder(value.pid()))
-                        .merge(value));
+        // Windows has no ps(1), and ProcessHandle hides command lines of other users' processes,
+        // so without CIM the inspector reports an empty list on Windows: a live 1cv8c holding the
+        // infobase stayed invisible to every caller (update_infobase, locks, smoke).
+        if (windowsPlatform.getAsBoolean()) {
+            for (OneCProcessSnapshot value : collectWindowsProcesses()) {
+                if (!isRelevant(value)) {
+                    continue;
+                }
+                builders.computeIfAbsent(Long.valueOf(value.pid()), ignored -> new SnapshotBuilder(value.pid()))
+                        .merge(value);
+            }
+        } else {
+            CommandResult psResult = runner.run(List.of("ps", "-axo", "pid,ppid,user,command"), COMMAND_TIMEOUT); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+            if (!psResult.timedOut()) {
+                for (String line : psResult.stdout().lines().toList()) {
+                    parsePsRow(line).filter(OneCProcessInspectionService::isRelevant).ifPresent(value -> builders
+                            .computeIfAbsent(Long.valueOf(value.pid()), ignored -> new SnapshotBuilder(value.pid()))
+                            .merge(value));
+                }
             }
         }
 
@@ -74,6 +108,86 @@ public class OneCProcessInspectionService {
         String processType = classifyType(processName, command);
         return new OneCProcessSnapshot(pid, ppid, user, processName, command, processType,
                 extractInfobasePaths(command, processType), List.of(), List.of());
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+    }
+
+    /**
+     * Collects a complete Windows snapshot. Failed or incomplete queries must not
+     * look like a successful empty inventory to lock and test-launch guards.
+     */
+    private List<OneCProcessSnapshot> collectWindowsProcesses() {
+        CommandResult result = runner.run(List.of(
+                "powershell", //$NON-NLS-1$
+                "-NoProfile", //$NON-NLS-1$
+                "-NonInteractive", //$NON-NLS-1$
+                "-Command", //$NON-NLS-1$
+                "$ErrorActionPreference = 'Stop'; "
+                        + "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+                        + "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | "
+                        + "Where-Object { $_.Name -eq '1cv8.exe' -or $_.Name -eq '1cv8c.exe' "
+                        + "-or $_.Name -like 'ibsrv*' -or $_.Name -like 'ibcmd*' "
+                        + "-or $_.Name -like 'java*' }); "
+                        + "Write-Output '" + WINDOWS_LIST_BEGIN + "'; "
+                        + "$processes | ForEach-Object { "
+                        + "$encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.CommandLine)); "
+                        + "($_.ProcessId, $_.ParentProcessId, $_.Name, $encoded) -join [char]9 }; "
+                        + "Write-Output ('" + WINDOWS_LIST_END + "' + $processes.Count)"),
+                WINDOWS_PROCESS_TIMEOUT);
+        if (result.timedOut()) {
+            throw new ProcessInventoryException(ProcessInventoryException.Reason.TIMEOUT,
+                    "Windows process inventory timed out after 20 seconds", result.stderr()); //$NON-NLS-1$
+        }
+        if (result.exitCode() != 0 || !result.stderr().isBlank()) {
+            throw new ProcessInventoryException(ProcessInventoryException.Reason.COMMAND_FAILED,
+                    "Windows process inventory failed, exit code " + result.exitCode(), result.stderr()); //$NON-NLS-1$
+        }
+        List<String> lines = result.stdout().lines().toList();
+        if (lines.size() < 2 || !WINDOWS_LIST_BEGIN.equals(lines.get(0))
+                || !lines.get(lines.size() - 1).startsWith(WINDOWS_LIST_END)) {
+            throw new ProcessInventoryException(ProcessInventoryException.Reason.INCOMPLETE,
+                    "Windows process inventory is incomplete: missing boundary marker"); //$NON-NLS-1$
+        }
+        String end = lines.get(lines.size() - 1);
+        long expectedCount = parseLong(end.substring(WINDOWS_LIST_END.length()), -1L);
+        if (expectedCount != lines.size() - 2) {
+            throw new ProcessInventoryException(ProcessInventoryException.Reason.INCOMPLETE,
+                    "Windows process inventory is incomplete: row count mismatch"); //$NON-NLS-1$
+        }
+        List<OneCProcessSnapshot> snapshots = new ArrayList<>();
+        Set<Long> pids = new HashSet<>();
+        for (String line : lines.subList(1, lines.size() - 1)) {
+            String[] parts = line.split("\t", 4); //$NON-NLS-1$
+            if (parts.length != 4 || parts[2].isBlank()) {
+                throw new ProcessInventoryException(ProcessInventoryException.Reason.MALFORMED,
+                        "Windows process inventory contains a malformed row"); //$NON-NLS-1$
+            }
+            long pid = parseLong(parts[0], -1L);
+            long ppid = parseLong(parts[1], -1L);
+            if (pid <= 0 || ppid < 0 || !pids.add(Long.valueOf(pid))) {
+                throw new ProcessInventoryException(ProcessInventoryException.Reason.MALFORMED,
+                        "Windows process inventory contains an invalid or duplicate PID"); //$NON-NLS-1$
+            }
+            String commandLine;
+            try {
+                commandLine = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(Base64.getDecoder().decode(parts[3]))).toString();
+            } catch (IllegalArgumentException | CharacterCodingException e) {
+                throw new ProcessInventoryException(ProcessInventoryException.Reason.MALFORMED,
+                        "Windows process inventory contains invalid command encoding", e); //$NON-NLS-1$
+            }
+            if (commandLine.isBlank()) {
+                // Java may host an EDT standalone server. A missing command line cannot prove absence.
+                throw new ProcessInventoryException(ProcessInventoryException.Reason.INCOMPLETE,
+                        "Windows process inventory has no command line for PID " + pid);
+            }
+            snapshots.add(classify(pid, ppid, "", commandLine)); //$NON-NLS-1$
+        }
+        return snapshots;
     }
 
     static Optional<OneCProcessSnapshot> parsePsRow(String line) {

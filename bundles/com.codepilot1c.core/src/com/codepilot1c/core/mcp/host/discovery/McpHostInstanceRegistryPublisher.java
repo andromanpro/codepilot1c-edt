@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import com.codepilot1c.core.mcp.host.llm.McpHostLlmBroker;
 import com.google.gson.Gson;
 
 /**
@@ -103,7 +104,10 @@ public final class McpHostInstanceRegistryPublisher implements AutoCloseable {
         record.put("startedAt", Instant.now(clock).toString()); //$NON-NLS-1$
         record.put("pluginVersion", valueOrUnknown(pluginVersion)); //$NON-NLS-1$
         record.put("authMode", valueOrUnknown(authMode)); //$NON-NLS-1$
-
+        if (llmBrokerAvailable) {
+            // Keep schema-v1 readable by main-era FlatJsonObjectReader, which rejects arrays.
+            record.put("llmBrokerVersion", Integer.valueOf(McpHostLlmBroker.SCHEMA_VERSION)); //$NON-NLS-1$
+        }
         // The nonce is an ownership proof, not an authentication value. It lets an older host
         // avoid deleting a registry file replaced by a newer process with the same instance id.
         record.put("nonce", nonce); //$NON-NLS-1$

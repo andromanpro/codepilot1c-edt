@@ -12,6 +12,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.runtime.Platform;
@@ -40,6 +41,11 @@ import com.codepilot1c.core.edt.ast.StepRequest;
 import com.codepilot1c.core.edt.ast.StepResult;
 import com.codepilot1c.core.edt.ast.WaitForBreakRequest;
 import com.codepilot1c.core.edt.ast.WaitForBreakResult;
+import com.codepilot1c.core.edt.infobase.InfobaseWorkflow;
+import com.codepilot1c.core.edt.infobase.InfobasePaths;
+import com.codepilot1c.core.edt.observability.StandaloneServerTarget;
+import com.codepilot1c.core.edt.runtime.EdtRuntimeGateway;
+import com.codepilot1c.core.edt.runtime.EdtRuntimeService;
 import com.codepilot1c.core.logging.VibeLogger;
 
 /**
@@ -688,6 +694,44 @@ public class EdtDebugService {
     private final java.util.Map<String,java.util.Set<Object>> ownedDebugTargets=new java.util.HashMap<>();
     public synchronized java.util.Map<String, Object> launchDebugSession(String projectName, String configurationName,
             boolean dryRun) {
+        return launchDebugSession(projectName, configurationName, dryRun, null);
+    }
+
+    public synchronized Map<String, Object> launchDebugSessionWithReceipt(String project, String configuration,
+            String key, boolean confirmStopped) throws Exception {
+        if (confirmStopped) {
+            return readDebugLaunchReceipt(project, configuration, key, true);
+        }
+        Map<String, Object> plan = launchDebugSession(project, configuration, true);
+        if (!"com._1c.g5.v8.dt.launching.core.RuntimeClient".equals(plan.get("configuration_type"))) {
+            throw invalid("Debug launch receipts require a RuntimeClient configuration");
+        }
+        var base = new EdtRuntimeService().resolveDefaultInfobase(project);
+        if (base == null || base.getUuid() == null || base.getConnectionString() == null) {
+            throw invalid("A bound 1C database is required for a debug launch receipt");
+        }
+        var target = new DebugLaunchReceipts.Target(project, (String) plan.get("configuration"),
+                base.getUuid().toString(), physicalDatabaseIdentity(base));
+        return debugLaunchReceipts().execute(target, key, () -> launchDebugSession(project, target.configuration(), false, target),
+                this::hasObservedReceiptLaunch);
+    }
+
+    public synchronized Map<String, Object> readDebugLaunchReceipt(String project, String configuration,
+            String key, boolean confirmStopped) throws Exception {
+        requireProject(project);
+        var receipts = debugLaunchReceipts();
+        return confirmStopped
+                ? receipts.confirmStopped(project, configuration, key, () -> !hasObservedDebugActivity())
+                : receipts.lookup(project, configuration, key);
+    }
+
+    private static DebugLaunchReceipts debugLaunchReceipts() {
+        return new DebugLaunchReceipts(com.codepilot1c.core.internal.VibeCorePlugin.getDefault()
+                .getStateLocation().toFile().toPath().resolve("debug-launch-receipts"));
+    }
+
+    private Map<String, Object> launchDebugSession(String projectName, String configurationName,
+            boolean dryRun, DebugLaunchReceipts.Target expected) {
         IProject selectedProject=requireProject(projectName);
         Object manager = invoke(getDebugPlugin(), "getLaunchManager");
         List<Object> candidates = new ArrayList<>();
@@ -710,6 +754,11 @@ public class EdtDebugService {
         String type = stringValue(invoke(invoke(config, "getType"), "getIdentifier"));
         String applicationId=stringValue(invokeOptional(config,"getAttribute","com._1c.g5.v8.dt.debug.core.ATTR_APPLICATION_ID",""));
         if(applicationId!=null && !applicationId.isBlank() && !applicationId.equals(defaultApplicationId(selectedProject))){throw invalid("Saved debug configuration is bound to another application; run edt_debug_configure for the current project/base before launching");}
+        boolean runtimeClient = "com._1c.g5.v8.dt.launching.core.RuntimeClient".equals(type);
+        if (expected != null && !runtimeClient) throw invalid("Saved debug configuration changed type");
+        boolean useServerTarget = runtimeClient && applicationId != null && !applicationId.isBlank()
+                && "AUTO".equalsIgnoreCase(stringValue(invokeOptional(config, "getAttribute",
+                        "com._1c.g5.v8.dt.debug.core.ATTR_USE_LOCAL_DEBUG_SERVER", "AUTO")));
         if ("com._1c.g5.v8.dt.debug.core.RemoteRuntime".equals(type)) {
             String url = stringValue(invokeOptional(config, "getAttribute",
                     "com._1c.g5.v8.dt.debug.core.ATTR_DEBUG_SERVER_URL", ""));
@@ -725,16 +774,23 @@ public class EdtDebugService {
         java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("project_name", projectName);
         result.put("configuration", invoke(config, "getName"));
+        result.put("configuration_type", type);
         result.put("mode", "debug");
         result.put("dry_run", dryRun);
         if (dryRun) { result.put("status", "dry_run"); return result; }
+        if (expected != null) verifyDebugBinding(expected, new EdtRuntimeService().resolveDefaultInfobase(projectName));
         Object launch = null;
         for (Object existing : getLaunches()) {
             Object saved = invokeOptional(existing, "getLaunchConfiguration");
-            if (!closedOwnedLaunches.contains(existing) && saved != null && (config.equals(saved) || sameDebugApplication(saved,config,projectName,toArray(invokeOptional(existing,"getDebugTargets"))))
+            if (!closedOwnedLaunches.contains(existing) && saved != null
+                    && type.equals(stringValue(invoke(invoke(saved, "getType"), "getIdentifier")))
+                    && (config.equals(saved) || sameDebugApplication(saved,config,projectName,toArray(invokeOptional(existing,"getDebugTargets"))))
                     && "debug".equals(stringValue(invokeOptional(existing, "getLaunchMode")))
                     && !booleanValue(invokeOptional(existing, "isTerminated"), true)
-                    && java.util.Arrays.stream(toArray(invokeOptional(existing,"getDebugTargets"))).anyMatch(t->!booleanValue(invokeOptional(t,"isTerminated"),false) && !booleanValue(invokeOptional(t,"isDisconnected"),false))) {
+                    && (java.util.Arrays.stream(toArray(invokeOptional(existing, "getDebugTargets")))
+                            .anyMatch(EdtDebugService::isActiveDebugTarget) || (useServerTarget && config.equals(saved)
+                            && hasLiveClient(existing)
+                            && !standaloneDebugUrls(projectName, applicationId).isEmpty()))) {
                 launch = existing;
                 break;
             }
@@ -744,17 +800,22 @@ public class EdtDebugService {
         if (launch == null) {
             ownedLaunches.entrySet().removeIf(entry->booleanValue(invokeOptional(entry.getValue(),"isTerminated"),false));
             if(ownedLaunches.size()>=32){throw serviceUnavailable("Too many active CodePilot debug launches");}
-            launch = invoke(config, "launch", "debug", null, Boolean.FALSE);
+            if (runtimeClient) {
+                try (var baseLease = expected == null ? reserveDebugClient(projectName) : reserveDebugClient(expected)) {
+                    launch = invoke(config, "launch", "debug", null, Boolean.FALSE);
+                }
+            } else {
+                launch = invoke(config, "launch", "debug", null, Boolean.FALSE);
+            }
             sessionId=java.util.UUID.randomUUID().toString();ownedLaunches.put(sessionId,launch);
         }
         if(sessionId!=null){result.put("owned_debug_session_id",sessionId);java.util.Set<Object> targets=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());for(Object target:toArray(invokeOptional(launch,"getDebugTargets"))){if(!previousTargets.contains(target)){targets.add(target);}}ownedDebugTargets.put(sessionId,targets);}
         List<String> urls = new ArrayList<>();
         long deadline = System.currentTimeMillis() + 10000;
         do {
-            for (Object target : toArray(invokeOptional(launch, "getDebugTargets"))) {
-                if (booleanValue(invokeOptional(target, "isTerminated"), false) || booleanValue(invokeOptional(target,"isDisconnected"),false)) { continue; }
-                String url = stringValue(invokeOptional(target, "getDebugServerUrl"));
-                if (url != null && !url.isBlank() && !urls.contains(url)) { urls.add(url); }
+            urls.addAll(activeDebugUrls(launch));
+            if (urls.isEmpty() && useServerTarget && hasLiveClient(launch)) {
+                urls.addAll(standaloneDebugUrls(projectName, applicationId));
             }
             if (urls.isEmpty()) { sleepQuietly(200); }
         } while (urls.isEmpty() && System.currentTimeMillis() < deadline);
@@ -767,6 +828,118 @@ public class EdtDebugService {
         result.put("status", "debug_started");
         result.put("debug_server_urls", urls);
         return result;
+    }
+
+    private boolean hasObservedReceiptLaunch(Map<String, Object> receipt) {
+        if (receipt.get("result") instanceof Map<?, ?> result
+                && result.get("owned_debug_session_id") instanceof String id && ownedLaunches.containsKey(id)) {
+            Object launch = ownedLaunches.get(id);
+            if (!booleanValue(invokeOptional(launch, "isTerminated"), false)) return true;
+        }
+        for (Object launch : getLaunches()) {
+            Object config = invokeOptional(launch, "getLaunchConfiguration");
+            if (config != null && receipt.get("project").equals(invokeOptional(config, "getAttribute", ATTR_PROJECT_NAME, ""))
+                    && isObservedDebugLaunch(launch)) return true;
+        }
+        return false;
+    }
+
+    private boolean hasObservedDebugActivity() {
+        return java.util.Arrays.stream(getLaunches()).anyMatch(EdtDebugService::isObservedDebugLaunch)
+                || hasPlatformChild();
+    }
+
+    private static boolean isObservedDebugLaunch(Object launch) {
+        if (!"debug".equals(invokeOptional(launch, "getLaunchMode"))
+                || booleanValue(invokeOptional(launch, "isTerminated"), false)) return false;
+        Object configuration = invokeOptional(launch, "getLaunchConfiguration");
+        Object type = invokeOptional(configuration, "getType");
+        return "com._1c.g5.v8.dt.launching.core.RuntimeClient".equals(invokeOptional(type, "getIdentifier"));
+    }
+
+    private static boolean hasPlatformChild() {
+        try (var descendants = ProcessHandle.current().descendants()) {
+            return descendants.filter(ProcessHandle::isAlive).anyMatch(child -> {
+                var info = child.info();
+                boolean platform = info.command()
+                        .map(command -> java.util.Set.of("1cv8", "1cv8.exe", "1cv8c", "1cv8c.exe")
+                                .contains(java.nio.file.Path.of(command).getFileName().toString()
+                                        .toLowerCase(java.util.Locale.ROOT)))
+                        .orElse(true);
+                return platform && !com.codepilot1c.core.edt.development.ClientBindingVerifier
+                        .isVerifiedDesigner(child, info) && child.isAlive();
+            });
+        }
+    }
+
+    private static String physicalDatabaseIdentity(com._1c.g5.v8.dt.platform.services.model.InfobaseReference base) {
+        return InfobasePaths.hash(InfobasePaths.connectionIdentity(base.getConnectionString().asConnectionString()));
+    }
+
+    private InfobaseWorkflow reserveDebugClient(DebugLaunchReceipts.Target expected) {
+        var runtime = new EdtRuntimeService();
+        var base = runtime.resolveDefaultInfobase(expected.project());
+        verifyDebugBinding(expected, base);
+        try {
+            var lease = InfobaseWorkflow.useInfobase(expected.project(), base);
+            try {
+                verifyDebugBinding(expected, runtime.resolveDefaultInfobase(expected.project()));
+                return lease;
+            } catch (RuntimeException | LinkageError invalidated) {
+                lease.close();
+                throw invalidated;
+            }
+        } catch (java.io.IOException unavailable) {
+            throw serviceUnavailable("Cannot verify the bound database for the debug launch", unavailable);
+        }
+    }
+
+    private static void verifyDebugBinding(DebugLaunchReceipts.Target expected,
+            com._1c.g5.v8.dt.platform.services.model.InfobaseReference base) {
+        if (base == null || base.getConnectionString() == null
+                || !expected.baseUuid().equals(java.util.Objects.toString(base.getUuid(), ""))
+                || !expected.databaseIdentity().equals(physicalDatabaseIdentity(base))) {
+            throw invalid("Debug launch database binding changed");
+        }
+    }
+
+    private static boolean hasLiveClient(Object launch) {
+        return java.util.Arrays.stream(toArray(invokeOptional(launch, "getProcesses")))
+                .anyMatch(process -> process != null && !booleanValue(invokeOptional(process, "isTerminated"), true));
+    }
+
+    private static List<String> activeDebugUrls(Object launch) {
+        return java.util.Arrays.stream(toArray(invokeOptional(launch, "getDebugTargets")))
+                .filter(EdtDebugService::isActiveDebugTarget)
+                .map(target -> stringValue(invokeOptional(target, "getDebugServerUrl")))
+                .filter(url -> url != null && !url.isBlank()).distinct().toList();
+    }
+
+    private static boolean isActiveDebugTarget(Object target) {
+        return target != null && !booleanValue(invokeOptional(target, "isTerminated"), false)
+                && !booleanValue(invokeOptional(target, "isDisconnected"), false);
+    }
+
+    protected List<String> standaloneDebugUrls(String projectName, String applicationId) {
+        try {
+            var target = StandaloneServerTarget.resolve(new EdtRuntimeGateway(), projectName, applicationId);
+            var launch = target.server().getLaunch();
+            var observed = target.launchState();
+            if (launch == null || !"verified".equals(observed.status())) return List.of();
+            var urls = activeDebugUrls(launch);
+            return launch == target.server().getLaunch() && observed.equals(target.launchState()) ? urls : List.of();
+        } catch (Exception | LinkageError unavailable) {
+            return List.of();
+        }
+    }
+
+    protected InfobaseWorkflow reserveDebugClient(String projectName) {
+        var base = new EdtRuntimeService().resolveDefaultInfobase(projectName);
+        try {
+            return InfobaseWorkflow.useInfobase(projectName, base);
+        } catch (java.io.IOException error) {
+            throw serviceUnavailable("Cannot read the infobase availability for debug launch", error);
+        }
     }
 
     private static boolean sameDebugApplication(Object existing,Object requested,String project,Object[] targets){

@@ -17,6 +17,10 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -83,6 +87,10 @@ public class GrepTool extends AbstractTool {
             }
             """; //$NON-NLS-1$
 
+    private static final List<String> DEFAULT_EXTENSIONS = List.of(
+            ".bsl", ".os", ".java", ".xml", ".mdo", ".form", ".dcs", ".dcss", //$NON-NLS-1$
+            ".rights", ".cmi", ".hpwa"); //$NON-NLS-1$
+
     private static final int MAX_RESULTS = 50;
 
     /** Upper bound in characters for the rendered tool output (token-budget cap). */
@@ -123,6 +131,13 @@ public class GrepTool extends AbstractTool {
                 return ToolResult.failure("Invalid regex pattern: " + e.getMessage()); //$NON-NLS-1$
             }
 
+            PathMatcher fileMatcher;
+            try {
+                fileMatcher = compileFilePattern(filePattern);
+            } catch (IllegalArgumentException e) {
+                return ToolResult.failure("Invalid file_pattern: " + e.getMessage()); //$NON-NLS-1$
+            }
+
             try {
                 IWorkspaceRoot root = ResourcesPlugin.getWorkspace().getRoot();
                 List<IContainer> searchRoots = new ArrayList<>();
@@ -148,7 +163,7 @@ public class GrepTool extends AbstractTool {
 
                 List<SearchMatch> matches = new ArrayList<>();
                 for (IContainer searchRoot : searchRoots) {
-                    searchInContainer(searchRoot, searchPattern, filePattern, contextLines, matches);
+                    searchInContainer(searchRoot, searchPattern, fileMatcher, contextLines, matches);
                 }
 
                 return formatResults(patternStr, matches);
@@ -231,7 +246,7 @@ public class GrepTool extends AbstractTool {
     }
 
     private void searchInContainer(IContainer container, Pattern pattern,
-                                   String filePattern, int contextLines,
+                                   PathMatcher fileMatcher, int contextLines,
                                    List<SearchMatch> matches) throws CoreException {
         if (matches.size() >= MAX_RESULTS) {
             return;
@@ -242,7 +257,7 @@ public class GrepTool extends AbstractTool {
             IProject[] projects = ((IWorkspaceRoot) container).getProjects();
             for (IProject project : projects) {
                 if (project.isOpen()) {
-                    searchInContainer(project, pattern, filePattern, contextLines, matches);
+                    searchInContainer(project, pattern, fileMatcher, contextLines, matches);
                 }
             }
             return;
@@ -255,31 +270,30 @@ public class GrepTool extends AbstractTool {
             }
 
             if (member instanceof IContainer) {
-                searchInContainer((IContainer) member, pattern, filePattern, contextLines, matches);
+                searchInContainer((IContainer) member, pattern, fileMatcher, contextLines, matches);
             } else if (member instanceof IFile) {
                 IFile file = (IFile) member;
-                if (matchesFilePattern(file.getName(), filePattern)) {
+                if (matchesFilePattern(file.getName(), fileMatcher)) {
                     searchInFile(file, pattern, contextLines, matches);
                 }
             }
         }
     }
 
-    private boolean matchesFilePattern(String name, String pattern) {
-        if (pattern == null || pattern.isEmpty()) {
-            // Default to common code files plus EDT descriptors. Omitting .mdo/.form made a bare
-            // grep silently skip every metadata and form descriptor in an EDT workspace and answer
-            // "0 matches" — a false negative that reads as proof of absence.
-            return name.endsWith(".bsl") || name.endsWith(".os") ||  //$NON-NLS-1$ //$NON-NLS-2$
-                   name.endsWith(".java") || name.endsWith(".xml") || //$NON-NLS-1$ //$NON-NLS-2$
-                   name.endsWith(".mdo") || name.endsWith(".form") || //$NON-NLS-1$ //$NON-NLS-2$
-                   name.endsWith(".dcs") || name.endsWith(".dcss"); //$NON-NLS-1$ //$NON-NLS-2$
+    static PathMatcher compileFilePattern(String pattern) {
+        return pattern == null || pattern.isEmpty() ? null
+                : FileSystems.getDefault().getPathMatcher("glob:" + pattern); //$NON-NLS-1$
+    }
+
+    static boolean matchesFilePattern(String name, PathMatcher matcher) {
+        if (matcher == null) {
+            return DEFAULT_EXTENSIONS.stream().anyMatch(name::endsWith);
         }
-        String regex = pattern
-                .replace(".", "\\.") //$NON-NLS-1$ //$NON-NLS-2$
-                .replace("*", ".*") //$NON-NLS-1$ //$NON-NLS-2$
-                .replace("?", "."); //$NON-NLS-1$ //$NON-NLS-2$
-        return name.matches(regex);
+        try {
+            return matcher.matches(Path.of(name));
+        } catch (InvalidPathException e) {
+            return false;
+        }
     }
 
     private void searchInFile(IFile file, Pattern pattern, int contextLines,

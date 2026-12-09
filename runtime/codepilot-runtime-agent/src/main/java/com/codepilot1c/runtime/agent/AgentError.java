@@ -18,7 +18,8 @@ public record AgentError(Code code, String message) {
         PROVIDER_HTTP,
         PROVIDER_RESPONSE,
         TOOL_CATALOG,
-        TOOL_APPROVAL
+        TOOL_APPROVAL,
+        TOOL_EXECUTION
     }
 
     public AgentError {

@@ -328,24 +328,15 @@ public class EdtInfobaseConnectService {
         if (!request.setPrimary()) {
             return null;
         }
-        IInfobaseAssociationManager associationManager;
+        InfobaseReference existing;
         try {
-            associationManager = gateway.getInfobaseAssociationManager();
-        } catch (IllegalStateException e) {
-            // Association manager not available — nothing to check; a later associate() call will fail
-            // with its own error. Do not block the primary-exists check here.
-            return null;
-        }
-        IInfobaseAssociation association;
-        try {
-            association = associationManager.getAssociation(project, currentContext(project)).orElse(null);
+            var associationManager = gateway.getInfobaseAssociationManager();
+            var association = associationManager.getAssociation(project, currentContext(project));
+            existing = association.map(IInfobaseAssociation::getDefaultInfobase).orElse(null);
         } catch (RuntimeException e) {
-            return null;
+            throw new EdtToolException(EdtToolErrorCode.EDT_SERVICE_UNAVAILABLE,
+                    "Unable to determine the current primary infobase", e); //$NON-NLS-1$
         }
-        if (association == null) {
-            return null;
-        }
-        InfobaseReference existing = association.getDefaultInfobase();
         if (existing == null) {
             return null;
         }

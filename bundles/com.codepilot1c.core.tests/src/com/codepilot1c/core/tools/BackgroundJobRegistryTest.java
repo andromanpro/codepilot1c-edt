@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
@@ -55,6 +56,26 @@ public class BackgroundJobRegistryTest {
         Optional<JobStatus> status = BackgroundJobRegistry.getInstance()
                 .getStatus("does-not-exist"); //$NON-NLS-1$
         assertTrue(status.isEmpty());
+    }
+
+    @Test
+    public void nativeProgressBelongsToTheDirectUpdateJob() throws Exception {
+        BackgroundJobRegistry registry = BackgroundJobRegistry.getInstance();
+        String kind = "edt_update_infobase";
+        String id = registry.startJob(kind, () -> {
+            assertNull(BackgroundJobRegistry.currentProgress(KIND));
+            var progress = BackgroundJobRegistry.currentProgress(kind);
+            assertNotNull(progress);
+            progress.publish().accept(Map.of("stage", "cancel_requested", "job_id", progress.jobId()));
+            return "native update returned";
+        });
+
+        assertEquals(JobState.DONE, awaitTerminal(registry, id).getState());
+        var progress = registry.getProgress(id);
+        assertEquals("cancel_requested", progress.get("stage"));
+        assertEquals(id, progress.get("job_id"));
+        java.time.Instant.parse((String) progress.get("updated_at"));
+        assertNull(BackgroundJobRegistry.currentProgress(kind));
     }
 
     @Test
@@ -257,4 +278,20 @@ public class BackgroundJobRegistryTest {
         }
         throw new AssertionError("Job " + jobId + " never reached terminal state"); //$NON-NLS-1$ //$NON-NLS-2$
     }
+
+ @org.junit.Test public void terminalWaitWakesWithoutCancellingWork() throws Exception {
+  var registry=BackgroundJobRegistry.createForTest();var release=new java.util.concurrent.CountDownLatch(1);
+  try{String id=registry.startJob("wait-fixture",()->{release.await();return "result";});var pending=registry.awaitStatus(id,0).orElseThrow();org.junit.Assert.assertTrue(pending.getState()==BackgroundJobRegistry.JobState.PENDING||pending.getState()==BackgroundJobRegistry.JobState.RUNNING);
+   var wait=java.util.concurrent.CompletableFuture.supplyAsync(()->{try{return registry.awaitStatus(id,2000).orElseThrow();}catch(InterruptedException e){throw new RuntimeException(e);}});release.countDown();org.junit.Assert.assertEquals(BackgroundJobRegistry.JobState.DONE,wait.get(3,java.util.concurrent.TimeUnit.SECONDS).getState());org.junit.Assert.assertEquals("result",registry.awaitStatus(id,0).orElseThrow().getResult());org.junit.Assert.assertTrue(registry.awaitStatus("missing",0).isEmpty());org.junit.Assert.assertThrows(IllegalArgumentException.class,()->registry.awaitStatus(id,25001));
+  }finally{release.countDown();registry.shutdown();}
+ }
+ @org.junit.Test public void runtimePreparationSharesNativeLaneWhileStatusWorkCanProceed()throws Exception{
+  var registry=BackgroundJobRegistry.createForTest();var release=new CountDownLatch(1);var nativeStarted=new CountDownLatch(1);var prepStarted=new CountDownLatch(1);
+  try{String nativeId=registry.startJob("native-host-test",()->{nativeStarted.countDown();release.await();return "native";});assertTrue(nativeStarted.await(2,TimeUnit.SECONDS));
+   String prep=registry.startJob("runtime-preparation",()->{prepStarted.countDown();return "prepared";});assertFalse(prepStarted.await(150,TimeUnit.MILLISECONDS));
+   String light=registry.startJob("read-status",()->"status");assertEquals(JobState.DONE,awaitTerminal(registry,light).getState());assertEquals(1,prepStarted.getCount());
+   release.countDown();assertEquals(JobState.DONE,awaitTerminal(registry,nativeId).getState());assertEquals(JobState.DONE,awaitTerminal(registry,prep).getState());
+  }finally{release.countDown();registry.shutdown();}
+ }
+ @org.junit.Test public void uiOrchestratorCanWaitForNestedPreparationAndActionWithoutStarvation()throws Exception{var r=BackgroundJobRegistry.createForTest();try{String id=r.startJob("ui-run",()->{String prep=r.startJob("runtime-preparation",()->"prepared");assertEquals(JobState.DONE,r.awaitStatus(prep,2000).orElseThrow().getState());String action=r.startJob("test-client-action",()->"acted");assertEquals(JobState.DONE,r.awaitStatus(action,2000).orElseThrow().getState());return "complete";});assertEquals(JobState.DONE,awaitTerminal(r,id).getState());}finally{r.shutdown();}}
 }

@@ -2,10 +2,14 @@ package com.codepilot1c.core.edt.ast;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,6 +20,7 @@ import org.eclipse.core.resources.ResourcesPlugin;
 import org.eclipse.core.resources.IWorkspaceRoot;
 import org.eclipse.core.runtime.Path;
 import org.eclipse.core.runtime.NullProgressMonitor;
+import org.eclipse.core.runtime.OperationCanceledException;
 import org.eclipse.emf.common.util.URI;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.EStructuralFeature;
@@ -31,9 +36,17 @@ import com._1c.g5.v8.bm.integration.AbstractBmTask;
 import com._1c.g5.v8.bm.integration.IBmModel;
 import com._1c.g5.v8.dt.core.platform.IBmModelManager;
 import com._1c.g5.v8.dt.core.platform.IConfigurationProvider;
+import com._1c.g5.v8.dt.mcore.NamedElement;
+import com._1c.g5.v8.dt.mcore.TypeItem;
 import com._1c.g5.v8.dt.metadata.mdclass.Configuration;
 import com._1c.g5.v8.dt.metadata.mdclass.MdObject;
+import com._1c.g5.v8.dt.metadata.mdclass.util.MdClassUtil;
+import com._1c.g5.v8.dt.metadata.mdtype.MdType;
+import com._1c.g5.v8.dt.metadata.mdtype.MdTypeSet;
+import com._1c.g5.v8.dt.metadata.mdtype.MdTypes;
 import com.codepilot1c.core.edt.BmObjectHelper;
+import com.codepilot1c.core.edt.metadata.EdtMetadataService;
+import com.codepilot1c.core.edt.metadata.MetadataOperationException;
 
 /**
  * Reference search service using EDT BM and Xtext reference finder.
@@ -42,6 +55,8 @@ import com.codepilot1c.core.edt.BmObjectHelper;
 public class EdtReferenceService {
 
     private static final URI BSL_URI = URI.createURI("/nopr/module.bsl"); //$NON-NLS-1$
+    private static final Set<String> DERIVED_CONTAINERS = Set.of(
+            "producedTypes", "formContext", "dbViewDefs", "standardCommands"); //$NON-NLS-1$
 
     private final EdtServiceGateway gateway;
     private final ProjectReadinessChecker readinessChecker;
@@ -52,8 +67,36 @@ public class EdtReferenceService {
     }
 
     public ReferenceSearchResult findReferences(FindReferencesRequest req) {
-        req.validate();
+        var scope = referenceScope(req);
+        CollectorTask task = new CollectorTask(scope.configuration(), req.getObjectFqn(), req.getLimit());
+        scope.model().executeReadonlyTask(task, true);
+        return new ReferenceSearchResult(req.getObjectFqn(), "edt_bm", task.references,
+                task.truncated, task.bslSearchCompleted, task.metadataIndexAvailable);
+    }
 
+    public MetadataDependencyGraph.Result dependencyGraph(FindReferencesRequest req, MetadataDependencyGraph.Options options) {
+        var scope = referenceScope(req);
+        if (req.getObjectFqn().split("\\.", -1).length != 2) {
+            throw new EdtAstException(EdtAstErrorCode.INVALID_ARGUMENT, "Graph requires a top-level object FQN", false);
+        }
+        return scope.model().executeReadonlyTask(new AbstractBmTask<MetadataDependencyGraph.Result>("Metadata dependencies") {
+            @Override public MetadataDependencyGraph.Result execute(com._1c.g5.v8.bm.core.IBmTransaction transaction,
+                    org.eclipse.core.runtime.IProgressMonitor monitor) {
+                Configuration configuration = transaction.toTransactionObject(scope.configuration());
+                if (configuration == null) {
+                    throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
+                            "Configuration is unavailable in the dependency graph transaction", false);
+                }
+                MdObject root = resolveTarget(configuration, req.getObjectFqn());
+                return new EdtDependencyModel(configuration, transaction, monitor, options).graph(root);
+            }
+        }, true);
+    }
+
+    private record ReferenceScope(Configuration configuration, IBmModel model) {}
+
+    private ReferenceScope referenceScope(FindReferencesRequest req) {
+        req.validate();
         IProject project = gateway.resolveProject(req.getProjectName());
         readinessChecker.ensureReady(project);
 
@@ -64,12 +107,6 @@ public class EdtReferenceService {
                     "Configuration provider returned null configuration", false); //$NON-NLS-1$
         }
 
-        MdObject target = findMdObjectByFqn(configuration, req.getObjectFqn());
-        if (target == null) {
-            throw new EdtAstException(EdtAstErrorCode.INVALID_ARGUMENT,
-                    "Metadata object not found: " + req.getObjectFqn(), false); //$NON-NLS-1$
-        }
-
         IBmModelManager modelManager = gateway.getBmModelManager();
         IBmModel bmModel = modelManager.getModel(project);
         if (bmModel == null) {
@@ -77,80 +114,118 @@ public class EdtReferenceService {
                     "BM model is unavailable", false); //$NON-NLS-1$
         }
 
-        CollectorTask task = new CollectorTask(project, target, req.getLimit());
-        bmModel.executeReadonlyTask(task, true);
-        return new ReferenceSearchResult(req.getObjectFqn(), "edt_bm", task.references); //$NON-NLS-1$
+        return new ReferenceScope(configuration, bmModel);
     }
 
-    private MdObject findMdObjectByFqn(Configuration config, String fqn) {
-        String[] parts = fqn.split("\\."); //$NON-NLS-1$
-        if (parts.length < 2) {
-            return null;
+    static Collection<IBmCrossReference> readBackReferences(com._1c.g5.v8.bm.core.IBmTransaction transaction,
+            IBmObject target) {
+        try {
+            var references = transaction.getReferences(EcoreUtil.getURI(target));
+            if (references != null) return references;
+        } catch (OperationCanceledException cancelled) {
+            throw cancelled;
+        } catch (RuntimeException unavailable) {
+            // Some supported SDK bindings expose reverse references only through the engine.
         }
-        String type = parts[0].toLowerCase();
-        String name = parts[1];
+        IBmEngine engine = target.bmGetEngine();
+        return engine == null ? null : engine.getBackReferences(target);
+    }
 
-        List<? extends MdObject> objects = switch (type) {
-            case "catalog", "catalogs" -> config.getCatalogs(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "document", "documents" -> config.getDocuments(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "commonmodule", "commonmodules" -> config.getCommonModules(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "informationregister", "informationregisters" -> config.getInformationRegisters(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "accumulationregister", "accumulationregisters" -> config.getAccumulationRegisters(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "report", "reports" -> config.getReports(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "dataprocessor", "dataprocessors" -> config.getDataProcessors(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "enum", "enums" -> config.getEnums(); //$NON-NLS-1$ //$NON-NLS-2$
-            case "constant", "constants" -> config.getConstants(); //$NON-NLS-1$ //$NON-NLS-2$
-            default -> List.of();
-        };
+    static boolean isDerivedReferenceContainer(EStructuralFeature feature) {
+        return feature != null && DERIVED_CONTAINERS.contains(feature.getName());
+    }
 
-        for (MdObject obj : objects) {
-            if (name.equalsIgnoreCase(obj.getName())) {
-                return obj;
+    static MdObject resolveTarget(Configuration configuration, String fqn) {
+        try {
+            MdObject target = new EdtMetadataService().resolveReferenceTarget(configuration, fqn);
+            if (target != null) {
+                return target;
             }
+        } catch (MetadataOperationException e) {
+            throw new EdtAstException(EdtAstErrorCode.INVALID_ARGUMENT, e.getMessage(), false, e);
         }
-        return null;
+        throw new EdtAstException(EdtAstErrorCode.INVALID_ARGUMENT,
+                "Exact metadata target not found or unsupported: " + fqn, false);
     }
+
+    static String bslReferencePath(IFile sourceFile) {
+        return sourceFile.getFullPath().toPortableString();
+    }
+
+    private record ReferenceKey(String category, String path, int line, String snippet) {}
 
     private class CollectorTask extends AbstractBmTask<Void> {
 
-        private final MdObject target;
-        private final IProject project;
+        private final Configuration configuration;
+        private final String objectFqn;
+        private MdObject target;
         private final int limit;
         private final List<ReferenceSearchResult.ReferenceItem> references = new ArrayList<>();
-        private final Set<String> dedup = new HashSet<>();
+        private final Set<ReferenceKey> dedup = new HashSet<>();
         private final Map<String, List<String>> fileLinesCache = new HashMap<>();
+        private boolean truncated;
+        private boolean bslSearchCompleted;
+        private boolean metadataIndexAvailable = true;
 
-        CollectorTask(IProject project, MdObject target, int limit) {
-            super("Find references: " + target.getName()); //$NON-NLS-1$
-            this.project = project;
-            this.target = target;
+        CollectorTask(Configuration configuration, String objectFqn, int limit) {
+            super("Find references: " + objectFqn); //$NON-NLS-1$
+            this.configuration = configuration;
+            this.objectFqn = objectFqn;
             this.limit = limit;
         }
 
         @Override
         public Void execute(com._1c.g5.v8.bm.core.IBmTransaction transaction,
                 org.eclipse.core.runtime.IProgressMonitor progressMonitor) {
+            Configuration current = transaction.toTransactionObject(configuration);
+            if (current == null) {
+                throw new EdtAstException(EdtAstErrorCode.EDT_SERVICE_UNAVAILABLE,
+                        "Configuration is unavailable in the reference search transaction", false);
+            }
+            target = resolveTarget(current, objectFqn);
             collectBackReferences(transaction);
-            collectBslReferences();
+            if (!truncated) {
+                collectProducedTypeReferences();
+            }
+            if (!truncated) {
+                collectBslReferences();
+            }
             return null;
         }
 
         private void collectBackReferences(com._1c.g5.v8.bm.core.IBmTransaction transaction) {
-            Collection<IBmCrossReference> refs = null;
-            try {
-                refs = transaction.getReferences(EcoreUtil.getURI(target));
-            } catch (Exception e) {
-                // Fallback for EDT runtimes where transaction lookup is unavailable.
-                IBmEngine engine = ((IBmObject) target).bmGetEngine();
-                if (engine != null) {
-                    refs = engine.getBackReferences((IBmObject) target);
+            collectMetadataReferences(readBackReferences(transaction, (IBmObject) target), false);
+        }
+
+        private void collectProducedTypeReferences() {
+            MdTypes producedTypes = MdClassUtil.getProducedTypes(target);
+            IBmEngine engine = ((IBmObject) target).bmGetEngine();
+            if (producedTypes == null) {
+                return;
+            }
+            for (EObject type : producedTypes.eContents()) {
+                TypeItem item = null;
+                if (type instanceof MdType entry) {
+                    item = entry.getType();
+                } else if (type instanceof MdTypeSet entry) {
+                    item = entry.getTypeSet();
+                }
+                if (item instanceof IBmObject indexedType) {
+                    collectMetadataReferences(engine == null ? null : engine.getBackReferences(indexedType), true);
+                    if (truncated) {
+                        return;
+                    }
                 }
             }
+        }
+
+        private void collectMetadataReferences(Collection<IBmCrossReference> refs, boolean producedType) {
             if (refs == null) {
+                metadataIndexAvailable = false;
                 return;
             }
             for (IBmCrossReference ref : refs) {
-                if (references.size() >= limit) {
+                if (truncated) {
                     break;
                 }
                 IBmObject source = ref.getObject();
@@ -159,16 +234,47 @@ public class EdtReferenceService {
                 }
                 EStructuralFeature feature = ref.getFeature();
                 String featureName = feature != null ? feature.getName() : "reference"; //$NON-NLS-1$
-                String path = resolveTopFqn(source);
-                if (path == null || path.isBlank()) {
-                    path = source.eClass().getName();
+                String path = resolveSourcePath(source);
+                if (path != null) {
+                    add("Metadata", path, 0, producedType ? "Type: " + featureName : featureName); //$NON-NLS-1$
                 }
-                add("Metadata", path, 0, featureName); //$NON-NLS-1$
             }
         }
 
-        private String resolveTopFqn(IBmObject object) {
-            return BmObjectHelper.safeTopFqn(object);
+        private String resolveSourcePath(IBmObject object) {
+            String topFqn = BmObjectHelper.safeTopFqn(object);
+            if (topFqn.isBlank()) {
+                return object.eClass().getName();
+            }
+            Deque<String> path = new ArrayDeque<>();
+            Set<EObject> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (EObject node = object; node != null && visited.add(node); node = node.eContainer()) {
+                EStructuralFeature feature = node.eContainingFeature();
+                if (feature == null || (node instanceof IBmObject bm && bm.bmIsTop())) {
+                    break;
+                }
+                String containment = feature.getName();
+                if (DERIVED_CONTAINERS.contains(containment)) {
+                    return null;
+                }
+                String name = segmentName(node);
+                if (name != null && !name.isBlank()) {
+                    path.addFirst(name);
+                }
+                path.addFirst(containment);
+            }
+            return path.isEmpty() ? topFqn : topFqn + "." + String.join(".", path); //$NON-NLS-1$
+        }
+
+        private String segmentName(EObject node) {
+            if (node instanceof NamedElement named) {
+                return named.getName();
+            }
+            if (node instanceof MdObject metadata) {
+                return metadata.getName();
+            }
+            EStructuralFeature name = node.eClass().getEStructuralFeature("name"); //$NON-NLS-1$
+            return name != null && node.eGet(name, false) instanceof String text ? text : null;
         }
 
         private void collectBslReferences() {
@@ -183,7 +289,20 @@ public class EdtReferenceService {
                 }
 
                 List<URI> uris = List.of(EcoreUtil.getURI(target));
-                finder.findAllReferences(uris, null, this::collectBslReference, new NullProgressMonitor());
+                NullProgressMonitor monitor = new NullProgressMonitor();
+                try {
+                    finder.findAllReferences(uris, null, reference -> {
+                        collectBslReference(reference);
+                        if (truncated) {
+                            monitor.setCanceled(true);
+                        }
+                    }, monitor);
+                    bslSearchCompleted = !truncated;
+                } catch (OperationCanceledException e) {
+                    if (!truncated) {
+                        throw e;
+                    }
+                }
             } catch (Exception e) {
                 throw new EdtAstException(EdtAstErrorCode.INTERNAL_ERROR,
                         "Failed to collect BSL references: " + e.getMessage(), false, e); //$NON-NLS-1$
@@ -191,7 +310,7 @@ public class EdtReferenceService {
         }
 
         private void collectBslReference(IReferenceDescription refDesc) {
-            if (references.size() >= limit) {
+            if (truncated) {
                 return;
             }
             URI sourceUri = refDesc.getSourceEObjectUri();
@@ -210,7 +329,7 @@ public class EdtReferenceService {
             if (snippet == null || snippet.isBlank()) {
                 snippet = "reference"; //$NON-NLS-1$
             }
-            String path = normalizePath(sourceFile.getProjectRelativePath().toString());
+            String path = bslReferencePath(sourceFile);
             add("BSL", path, line, snippet); //$NON-NLS-1$
         }
 
@@ -292,21 +411,6 @@ public class EdtReferenceService {
             return null;
         }
 
-        private String normalizePath(String path) {
-            if (path == null || path.isBlank()) {
-                return ""; //$NON-NLS-1$
-            }
-            String normalized = path.replace('\\', '/');
-            if (normalized.startsWith("src/")) { //$NON-NLS-1$
-                return normalized.substring(4);
-            }
-            int src = path.indexOf("/src/"); //$NON-NLS-1$
-            if (src >= 0) {
-                return path.substring(src + 5);
-            }
-            return normalized;
-        }
-
         private String extractSnippet(IFile sourceFile, int line) {
             if (sourceFile == null || !sourceFile.exists() || line < 1) {
                 return ""; //$NON-NLS-1$
@@ -341,10 +445,14 @@ public class EdtReferenceService {
         }
 
         private void add(String category, String path, int line, String snippet) {
-            String key = category + '|' + path + '|' + line + '|' + snippet.hashCode();
-            if (dedup.add(key)) {
-                references.add(new ReferenceSearchResult.ReferenceItem(category, path, line, snippet));
+            if (!dedup.add(new ReferenceKey(category, path, line, snippet))) {
+                return;
             }
+            if (references.size() >= limit) {
+                truncated = true;
+                return;
+            }
+            references.add(new ReferenceSearchResult.ReferenceItem(category, path, line, snippet));
         }
     }
 }
