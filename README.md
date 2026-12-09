@@ -1,16 +1,21 @@
 # CodePilot1C — сборка andromanpro
 
+> **EDT Dark Factory переехала в отдельный репозиторий.** Текущий выпуск проверен на 1С:EDT 2026.2.2+21 с Java 25 в Windows x64.
+> [Страница проекта](https://github.com/andromanpro/edt-dark-factory) · [Скачать Dark Factory](https://github.com/andromanpro/edt-dark-factory/releases/latest)
+
+Ниже — описание прежней сборки CodePilot1C 1.3.9. Архивы опубликованных выпусков доступны в этом репозитории.
+
 Форк [ondysss/codepilot1c-edt](https://github.com/ondysss/codepilot1c-edt) с дополнительными MCP-инструментами и исправлениями для разработки конфигураций и расширений 1С.
 
-**[Скачать последний релиз](https://github.com/andromanpro/codepilot1c-edt/releases/latest)** · [Отличия форка](FORK.md) · [Изменения выпуска](docs/release-notes/fork-2026-10-31.md)
+**[Скачать CodePilot1C 1.3.9](https://github.com/andromanpro/codepilot1c-edt/releases/tag/v1.3.9.20261031-0636)** · [Отличия форка](FORK.md) · [Изменения выпуска](docs/release-notes/fork-2026-10-31.md)
 
 ## Совместимость
 
-Этот выпуск проверен на **1C:EDT 2025.2.3 / Java 17 / Windows x86-64**. Линия плагина — `1.3.9`. Совместимость ZIP с EDT 2026.2.2 / Java 25 и другими ОС пока не подтверждена.
+Сборка CodePilot1C 1.3.9 проверялась на **1C:EDT 2025.2.3 / Java 17 / Windows x86-64**. Для EDT 2026.2.2 см. выпуск Dark Factory по ссылке выше.
 
 ## Установка нашей сборки
 
-1. Откройте [Releases этого форка](https://github.com/andromanpro/codepilot1c-edt/releases/latest).
+1. Откройте [выпуск CodePilot1C 1.3.9](https://github.com/andromanpro/codepilot1c-edt/releases/tag/v1.3.9.20261031-0636).
 2. В **Assets** скачайте `com.codepilot1c.update-<версия>.zip`. Архивы **Source code** содержат исходники и не устанавливают плагин.
 3. В EDT откройте **Справка → Установить новое ПО… → Добавить… → Архив…** (`Help → Install New Software… → Add… → Archive…`).
 4. Выберите ZIP, отметьте **1C Copilot**, пройдите мастер и перезапустите EDT. При запросе доверия подтвердите выбранный плагин.
